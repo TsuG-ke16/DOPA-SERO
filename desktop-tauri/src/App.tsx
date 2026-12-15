@@ -38,6 +38,8 @@ type TabId = "stage" | "stats" | "debug";
 export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [tab, setTab] = useState<TabId>("stage");
+  const [debugUnlocked, setDebugUnlocked] = useState(false);
+  const [stageClicks, setStageClicks] = useState(0);
   const [frame, setFrame] = useState(0);
   const [hearts, setHearts] = useState<number[]>([]);
   const [breathingSec, setBreathingSec] = useState<number | null>(null);
@@ -83,6 +85,18 @@ export default function App() {
     const id = Date.now();
     setHearts((prev) => [...prev.slice(-4), id]);
     setTimeout(() => setHearts((prev) => prev.filter((x) => x !== id)), 900);
+
+    if (!debugUnlocked) {
+      const next = stageClicks + 1;
+      if (next >= 10) {
+        setDebugUnlocked(true);
+        setStageClicks(0);
+        setTab("debug");
+      } else {
+        setStageClicks(next);
+      }
+    }
+
     await sendAction("pet");
     const s = await fetchStatus();
     if (s) setStatus(s);
@@ -158,13 +172,13 @@ export default function App() {
             </span>
           </div>
 
-          {/* Center Tabs */}
+          {/* Center Tabs (Debug tab is hidden until stage is clicked 10 times) */}
           <nav className="flex items-center gap-1 bg-slate-900/80 p-1 rounded-lg border border-white/10">
             {(
               [
                 ["stage", "Stage"],
                 ["stats", "Stats & Dex"],
-                ["debug", "Debug"],
+                ...(debugUnlocked ? ([["debug", "Debug"]] as [TabId, string][]) : []),
               ] as [TabId, string][]
             ).map(([id, label]) => (
               <button
@@ -567,9 +581,20 @@ export default function App() {
             <div className="grid grid-cols-12 gap-4 h-full">
               <div className="col-span-6 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200 mb-2">
-                    <Wrench className="w-3.5 h-3.5 text-cyan-400" />
-                    形態の即変身
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                      <Wrench className="w-3.5 h-3.5 text-cyan-400" />
+                      形態の即変身
+                    </div>
+                    <button
+                      onClick={() => {
+                        setDebugUnlocked(false);
+                        setTab("stage");
+                      }}
+                      className="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      Debugを隠す
+                    </button>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 mb-3">
                     <button
