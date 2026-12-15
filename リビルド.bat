@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 echo === DOPA vs SERO リビルド開始 ===
-taskkill /F /IM dopa-sero-tauri.exe >nul 2>&1
+taskkill /F /T /IM dopa-sero-tauri.exe >nul 2>&1
 timeout /t 1 /nobreak >nul
 cd desktop-tauri
 call npm run build
