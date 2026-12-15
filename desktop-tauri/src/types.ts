@@ -22,6 +22,18 @@ export interface UpdateInfo {
   error: string;
 }
 
+export type AdaptionKeySource = "settings" | "env" | "none";
+export type AdaptionModelSource = "settings" | "env" | "default";
+
+/** save_adaption_settings の戻り値（Rust の AdaptionConfig::summary_json）。キー本体は来ない */
+export interface AdaptionSummary {
+  enabled: boolean;
+  key_source: AdaptionKeySource;
+  key_hint: string;
+  model: string;
+  model_source: AdaptionModelSource;
+}
+
 export interface PetStatus {
   form_id: string;
   name: string;
@@ -61,6 +73,14 @@ export interface PetStatus {
   today_dopa_sec: number;
   adaption_enabled: boolean;
   adaption_model: string;
+  /** モデル名の出どころ: 設定タブ / .env・環境変数 / 既定（adaption_default_model） */
+  adaption_model_source: AdaptionModelSource;
+  /** アプリの既定モデル名（Rust の DEFAULT_MODEL） */
+  adaption_default_model: string;
+  /** APIキーの出どころ: 設定タブ / .env・環境変数 / なし（ローカルモード） */
+  adaption_key_source: AdaptionKeySource;
+  /** 末尾4文字だけのマスク表示（例: ••••abcd）。キー本体は来ない */
+  adaption_key_hint: string;
   pending_frenemy: { id: number; type: string; text: string } | null;
   update_info?: UpdateInfo;
 }

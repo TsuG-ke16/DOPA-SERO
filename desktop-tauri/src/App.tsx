@@ -12,6 +12,7 @@ import {
   Flame,
   Globe,
   Heart,
+  KeyRound,
   Leaf,
   Meh,
   Minus,
@@ -20,10 +21,12 @@ import {
   Power,
   RefreshCw,
   RotateCcw,
+  Save,
   Scale,
   ShieldAlert,
   SkipForward,
   Sparkles,
+  Trash2,
   Wind,
   Wrench,
   XCircle,
@@ -31,9 +34,9 @@ import {
   Zap,
 } from "lucide-react";
 import { fetchStatus, formatDuration, sendAction, spriteUrl } from "./api";
-import type { PetStatus } from "./types";
+import type { AdaptionModelSource, AdaptionSummary, PetStatus } from "./types";
 
-type TabId = "stage" | "stats" | "debug";
+type TabId = "stage" | "stats" | "settings" | "debug";
 
 export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
@@ -108,6 +111,11 @@ export default function App() {
     if (s) setStatus(s);
   };
 
+  const refreshStatus = async () => {
+    const s = await fetchStatus();
+    if (s) setStatus(s);
+  };
+
   const hideWindow = () => {
     getCurrentWindow().hide().catch(() => {});
   };
@@ -178,6 +186,7 @@ export default function App() {
               [
                 ["stage", "Stage"],
                 ["stats", "Stats & Dex"],
+                ["settings", "設定"],
                 ...(debugUnlocked ? ([["debug", "Debug"]] as [TabId, string][]) : []),
               ] as [TabId, string][]
             ).map(([id, label]) => (
@@ -576,6 +585,9 @@ export default function App() {
                 </div>
               </div>
             </div>
+          ) : tab === "settings" ? (
+            /* === SETTINGS TAB === */
+            <SettingsTab status={status} onSaved={refreshStatus} />
           ) : (
             /* === DEBUG TAB === */
             <div className="grid grid-cols-12 gap-4 h-full">
@@ -768,6 +780,191 @@ export default function App() {
             </button>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** モデル名の出どころの表示名（status.adaption_model_source / summary.model_source） */
+const MODEL_SOURCE_LABEL: Record<AdaptionModelSource, string> = {
+  settings: "設定タブ",
+  env: ".env",
+  default: "既定",
+};
+
+/* === 設定タブ: Adaption API のキーとモデル名 === */
+function SettingsTab({ status, onSaved }: { status: PetStatus; onSaved: () => Promise<void> }) {
+  // 入力欄の中身。APIキーは保存に成功したらすぐ空にする（state に残し続けない）
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // 「保存しました」は数秒で消す
+  useEffect(() => {
+    if (!message) return;
+    const t = setTimeout(() => setMessage(null), 3000);
+    return () => clearTimeout(t);
+  }, [message]);
+
+  const source = status.adaption_key_source;
+  const hasSavedKey = source === "settings";
+  // 「設定したモデルを消す」は設定タブで保存したモデルがあるときだけ出す
+  const hasSavedModel = status.adaption_model_source === "settings";
+  const canSave = !saving && (apiKey.trim() !== "" || model.trim() !== "");
+
+  // Rust 側の save_adaption_settings に送る値のルール:
+  //   apiKey:   文字列 → 新しいキーとして保存 / null → 今のキーのまま
+  //   model:    ""     → 保存したモデルを消す（.env のモデル → 既定の順に戻る） / 文字列 → 保存 / null → 今のまま
+  //   clearKey: true   → 保存したキーを消す（.env にキーがあればそちらに戻る）
+  // ※ Rust の引数 api_key / clear_key は、JS からは apiKey / clearKey（camelCase）で渡す
+  // doneText は関数も渡せる（保存後の実際の状態＝戻り値の summary を使って文言を作るため）
+  const submit = async (
+    apiKeyArg: string | null,
+    modelArg: string | null,
+    clearKey: boolean,
+    doneText: string | ((summary: AdaptionSummary) => string),
+  ) => {
+    if (saving) return; // 二重押し防止
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const summary = await invoke<AdaptionSummary>("save_adaption_settings", {
+        apiKey: apiKeyArg,
+        model: modelArg,
+        clearKey,
+      });
+      setApiKey("");
+      setModel("");
+      setMessage(typeof doneText === "function" ? doneText(summary) : doneText);
+      await onSaved();
+    } catch (e) {
+      // Rust の Err(String) はそのまま文字列で返ってくる
+      setError(typeof e === "string" ? e : "保存に失敗しました");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSave = () => {
+    const k = apiKey.trim();
+    const m = model.trim();
+    // 空欄は「変更なし」なので null を送る
+    submit(k === "" ? null : k, m === "" ? null : m, false, "保存しました");
+  };
+
+  const statusLine =
+    source === "settings"
+      ? `設定画面のキーを使用中 (${status.adaption_key_hint})`
+      : source === "env"
+        ? `.env のキーを使用中 (${status.adaption_key_hint})`
+        : "未設定（ローカルモードで動きます）";
+
+  return (
+    <div className="grid grid-cols-12 gap-4 h-full">
+      <div className="col-span-7 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-3">
+        <div>
+          <div className="text-xs font-bold text-slate-200 mb-1.5 inline-flex items-center gap-1.5">
+            <KeyRound className="w-3.5 h-3.5 text-indigo-400" /> Adaption API
+          </div>
+          <div
+            className={`text-[11px] font-semibold ${
+              source === "none" ? "text-slate-400" : "text-emerald-300"
+            }`}
+          >
+            {statusLine}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            使用中のモデル: <span className="text-slate-200">{status.adaption_model}</span>{" "}
+            <span className="text-slate-500">({MODEL_SOURCE_LABEL[status.adaption_model_source]})</span>
+          </div>
+        </div>
+
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] font-bold text-slate-300">APIキー</span>
+          <input
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder={hasSavedKey ? "保存済み（変えるときだけ入力）" : "APIキーを貼り付け"}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-indigo-400/60"
+          />
+        </label>
+
+        {/* ボタンを含むので label ではなく div にしている */}
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] font-bold text-slate-300 flex items-center justify-between">
+            <span>モデル名（任意）</span>
+            {hasSavedModel && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  submit(null, "", false, (s) =>
+                    // 消したあとは .env のモデル、それも無ければ既定のモデルになる
+                    `設定したモデルを消しました（いまは ${s.model_source === "env" ? ".env の" : "既定の"} ${s.model} を使用）`,
+                  )
+                }
+                className="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-400 hover:text-slate-200 cursor-pointer disabled:cursor-default"
+              >
+                設定したモデルを消す
+              </button>
+            )}
+          </span>
+          <input
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder={status.adaption_model}
+            aria-label="モデル名"
+            className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-indigo-400/60"
+          />
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!canSave}
+            onClick={handleSave}
+            className="flex items-center justify-center gap-1 px-4 py-1.5 rounded-lg bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600/85 text-xs font-bold cursor-pointer disabled:cursor-default"
+          >
+            <Save className="w-3.5 h-3.5" /> {saving ? "保存中..." : "保存"}
+          </button>
+          {hasSavedKey && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => submit(null, null, true, "保存したキーを消しました")}
+              className="flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-red-500/30 border border-white/10 disabled:opacity-40 text-[11px] text-slate-300 cursor-pointer disabled:cursor-default"
+            >
+              <Trash2 className="w-3 h-3" /> 保存したキーを消す
+            </button>
+          )}
+        </div>
+
+        {message && <div className="text-[11px] font-semibold text-emerald-300">{message}</div>}
+        {error && <div className="text-[11px] font-semibold text-red-400">{error}</div>}
+      </div>
+
+      <div className="col-span-5 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-2 text-[11px] leading-relaxed text-slate-400">
+        <div className="text-xs font-bold text-slate-200">キーの保存について</div>
+        <p>
+          キーはこのPCのアプリ用データフォルダ（%APPDATA%\com.dopasero.pet）の{" "}
+          <span className="text-slate-200">adaption_settings.json</span> にだけ保存されます。exe
+          やインストーラーには入りません。
+        </p>
+        <p>設定画面で保存したキーは .env のキーより優先されます。保存するとすぐ反映され、再起動はいりません。</p>
+        <p>
+          モデル名を空のままにすると、.env の ADAPTION_MODEL、それも無ければ既定の{" "}
+          <span className="text-slate-200">{status.adaption_default_model}</span> を使います。
+        </p>
+        <p>キーが無いときは、ネットにつながずにローカルモードで動きます。</p>
       </div>
     </div>
   );
