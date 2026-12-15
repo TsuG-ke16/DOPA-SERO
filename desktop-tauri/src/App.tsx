@@ -1,20 +1,33 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  BarChart3,
+  BookOpen,
   Brain,
+  ChevronDown,
   Download,
+  EyeOff,
+  FastForward,
   Flame,
+  Globe,
   Heart,
+  Leaf,
+  Meh,
   Minus,
   Pause,
   Play,
+  Power,
   RefreshCw,
   RotateCcw,
+  Scale,
   ShieldAlert,
+  SkipForward,
   Sparkles,
   Wind,
   Wrench,
-  X,
+  XCircle,
+  Youtube,
   Zap,
 } from "lucide-react";
 import { fetchStatus, formatDuration, sendAction, spriteUrl } from "./api";
@@ -89,6 +102,10 @@ export default function App() {
     getCurrentWindow().minimize().catch(() => {});
   };
 
+  const quitApp = () => {
+    invoke("quit_app").catch(() => {});
+  };
+
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
@@ -111,8 +128,9 @@ export default function App() {
       ? { text: "SERO MODE", cls: "bg-emerald-500/20 text-emerald-300 border-emerald-400/40" }
       : { text: "NEUTRAL", cls: "bg-sky-500/20 text-sky-300 border-sky-400/40" };
 
-  const knobLeft = status ? `${Math.max(4, Math.min(96, 100 - status.dopa_pct))}%` : "50%";
   const evoPct = Math.round((status?.evo_ratio ?? 0) * 100);
+  const diff = status?.point_diff ?? 0;
+  const reqDiff = status?.required_diff ?? 2;
 
   return (
     <div className={`w-full h-full p-[1.5px] rounded-2xl bg-gradient-to-br ${frameGrad} shadow-2xl`}>
@@ -176,10 +194,17 @@ export default function App() {
             </button>
             <button
               onClick={hideWindow}
-              className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-pink-500/30 transition cursor-pointer"
-              title="閉じる（タスクバーに常駐）"
+              className="p-1.5 rounded-md text-slate-400 hover:text-cyan-300 hover:bg-cyan-500/20 transition cursor-pointer"
+              title="ウィンドウを隠す（タスクバー常駐は継続）"
             >
-              <X className="w-4 h-4" />
+              <ChevronDown className="w-4 h-4" />
+            </button>
+            <button
+              onClick={quitApp}
+              className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-red-500/70 transition cursor-pointer"
+              title="アプリを完全終了"
+            >
+              <Power className="w-4 h-4" />
             </button>
           </div>
         </header>
@@ -209,12 +234,12 @@ export default function App() {
               <span>バックエンド（127.0.0.1:18429）に接続中...</span>
             </div>
           ) : tab === "stage" ? (
-            /* === STAGE TAB (Mockup 2-Column Layout) === */
+            /* === STAGE TAB === */
             <div className="h-full grid grid-cols-12 gap-4">
               {/* Left Column: Pixel Art Stage */}
               <div
                 onClick={handlePet}
-                title="クリックでなでる（Adaption APIが反応！）"
+                title="クリックでなでる（Adaption APIが反応）"
                 className={`col-span-6 relative rounded-xl overflow-hidden border cursor-pointer flex flex-col items-center justify-center ${
                   isDopa
                     ? "bg-gradient-to-b from-[#17092e] via-[#260b47] to-[#130624] border-pink-500/40 shadow-[inset_0_0_40px_rgba(236,72,153,0.18)]"
@@ -223,33 +248,34 @@ export default function App() {
                       : "bg-gradient-to-b from-[#111827] via-[#1e293b] to-[#0f172a] border-sky-400/30"
                 }`}
               >
-                {/* Top-left Character Pill */}
                 <div className="absolute top-3 left-3 z-10 px-3 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/15 text-xs font-bold text-slate-100">
                   {status.name} • Stage {status.stage}
                 </div>
 
-                {/* Live Activity Badge */}
                 <div className="absolute top-3 right-3 z-10 px-2.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/10 text-[10px] font-bold">
                   {status.paused ? (
-                    <span className="text-slate-400">❚❚ PAUSED</span>
+                    <span className="text-slate-400 inline-flex items-center gap-1">
+                      <Pause className="w-2.5 h-2.5" /> PAUSED
+                    </span>
                   ) : status.activity === "dopa" ? (
-                    <span className="text-pink-400">● DOPA 検知中</span>
+                    <span className="text-pink-400 inline-flex items-center gap-1">
+                      <Zap className="w-2.5 h-2.5" /> DOPA 検知中
+                    </span>
                   ) : status.activity === "sero" ? (
-                    <span className="text-emerald-400">● SERO 検知中</span>
+                    <span className="text-emerald-400 inline-flex items-center gap-1">
+                      <Leaf className="w-2.5 h-2.5" /> SERO 検知中
+                    </span>
                   ) : (
-                    <span className="text-slate-300">● 様子見中</span>
+                    <span className="text-slate-300">様子見中</span>
                   )}
                 </div>
 
-                {/* Background Scenery */}
                 {isDopa ? (
                   <>
-                    {/* Synthwave Sun */}
                     <div className="absolute top-[22%] w-36 h-36 rounded-full bg-gradient-to-b from-amber-300 via-pink-500 to-fuchsia-700 opacity-80 blur-[0.5px]" />
                     <div className="absolute top-[41%] w-40 h-1 bg-[#260b47]" />
                     <div className="absolute top-[45%] w-40 h-1.5 bg-[#220a3f]" />
                     <div className="absolute top-[50%] w-40 h-2 bg-[#1c0834]" />
-                    {/* Perspective Neon Grid */}
                     <div className="absolute inset-x-0 bottom-0 h-[44%] overflow-hidden border-t border-pink-400/70 bg-[#1a0730]/80">
                       <div className="w-[140%] -ml-[20%] h-full synth-grid" />
                     </div>
@@ -263,7 +289,6 @@ export default function App() {
                   <div className="absolute inset-x-0 bottom-0 h-24 bg-slate-900/60 border-t border-sky-400/30" />
                 )}
 
-                {/* Ground Shadow */}
                 <div className="relative z-10 flex flex-col items-center mt-8">
                   <img
                     src={spriteUrl(status.form_id, frame)}
@@ -276,25 +301,21 @@ export default function App() {
                   <div className="w-24 h-3 rounded-full bg-black/45 blur-[2px] -mt-2" />
                 </div>
 
-                {/* Floating Hearts on Click */}
+                {/* Floating SVG Hearts on Click */}
                 {hearts.map((id) => (
-                  <span
+                  <Heart
                     key={id}
-                    className="animate-heart-pop absolute z-20 top-1/3 right-1/3 text-2xl text-pink-400 pointer-events-none"
-                  >
-                    ♥
-                  </span>
+                    className="animate-heart-pop absolute z-20 top-1/3 right-1/3 w-6 h-6 text-pink-400 fill-pink-400 pointer-events-none"
+                  />
                 ))}
 
-                {/* Bottom Hint */}
                 <div className="absolute bottom-2.5 right-3 z-10 text-[10px] text-slate-300/80">
                   クリックでなでる
                 </div>
               </div>
 
-              {/* Right Column: Speech Bubble + Stats Card */}
+              {/* Right Column: Speech Bubble + Points Card */}
               <div className="col-span-6 flex flex-col gap-3">
-                {/* Speech Bubble Card */}
                 <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3 flex items-stretch gap-3 min-h-[76px]">
                   <div
                     style={{ backgroundColor: status.dialogue_accent || status.accent_color }}
@@ -310,7 +331,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Main HUD Card */}
                 <div className="flex-1 rounded-xl bg-white/[0.04] border border-white/10 p-3.5 flex flex-col justify-between">
                   {/* Hobby Pills */}
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -324,24 +344,63 @@ export default function App() {
                     ))}
                   </div>
 
-                  {/* Balance Meter */}
-                  <div className="my-2">
-                    <div className="flex items-center justify-between text-[11px] font-bold tracking-wider mb-1.5">
-                      <span className="text-pink-400">◀ DOPA</span>
-                      <span className="text-slate-400 text-[10px]">BALANCE</span>
-                      <span className="text-emerald-400">SERO ▶</span>
+                  {/* Point Cards (1 min = 1 pt) */}
+                  <div className="my-1.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-lg bg-pink-500/10 border border-pink-400/30 px-2.5 py-2">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-pink-300">
+                          <span className="inline-flex items-center gap-1">
+                            <Zap className="w-3 h-3" /> DOPA PT
+                          </span>
+                          <span className="text-pink-400/80">あと {60 - status.dopa_sec_mod}秒</span>
+                        </div>
+                        <div className="text-xl font-extrabold text-pink-300 leading-tight mt-0.5">
+                          {status.dopa_pt} <span className="text-xs font-bold text-pink-400/80">pt</span>
+                        </div>
+                        <div className="h-1 rounded-full bg-slate-800 overflow-hidden mt-1.5">
+                          <div
+                            style={{ width: `${Math.round((status.dopa_sec_mod / 60) * 100)}%` }}
+                            className="h-full bg-pink-400 transition-all duration-300"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/30 px-2.5 py-2">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-emerald-300">
+                          <span className="inline-flex items-center gap-1">
+                            <Leaf className="w-3 h-3" /> SERO PT
+                          </span>
+                          <span className="text-emerald-400/80">あと {60 - status.sero_sec_mod}秒</span>
+                        </div>
+                        <div className="text-xl font-extrabold text-emerald-300 leading-tight mt-0.5">
+                          {status.sero_pt} <span className="text-xs font-bold text-emerald-400/80">pt</span>
+                        </div>
+                        <div className="h-1 rounded-full bg-slate-800 overflow-hidden mt-1.5">
+                          <div
+                            style={{ width: `${Math.round((status.sero_sec_mod / 60) * 100)}%` }}
+                            className="h-full bg-emerald-400 transition-all duration-300"
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div className="relative h-3 rounded-full bg-slate-800">
-                      <div className="absolute inset-0 rounded-full bg-gradient-to-r from-pink-500 via-purple-500/75 to-emerald-400" />
-                      <div
-                        style={{ left: knobLeft }}
-                        className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3.5 h-5 rounded-full bg-cyan-200 border-2 border-slate-950 shadow-[0_0_12px_rgba(34,211,238,0.95)] transition-[left] duration-300"
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] font-bold mt-1.5">
-                      <span className="text-pink-400">{status.dopa_pct}% DOPA</span>
-                      <span className="text-slate-500 text-[10px]">vs</span>
-                      <span className="text-emerald-400">{status.sero_pct}% SERO</span>
+
+                    <div className="mt-1.5 px-2.5 py-1 rounded-md bg-slate-900/70 border border-white/10 text-[10px] font-semibold text-slate-300 flex items-center justify-center gap-1.5">
+                      {Math.abs(diff) < reqDiff ? (
+                        <>
+                          <Scale className="w-3 h-3 text-sky-400" />
+                          <span>差 {Math.abs(diff)} pt（差 {reqDiff} pt 未満 → ふつう／バランス系）</span>
+                        </>
+                      ) : diff > 0 ? (
+                        <>
+                          <Leaf className="w-3 h-3 text-emerald-400" />
+                          <span>セロが +{diff} pt リード中（セロ系ルート）</span>
+                        </>
+                      ) : (
+                        <>
+                          <Zap className="w-3 h-3 text-pink-400" />
+                          <span>ドパが +{Math.abs(diff)} pt リード中（ドパ系ルート）</span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -367,7 +426,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* 4 Quick Action Buttons (Mockup style) */}
+                  {/* 4 Quick Action Buttons */}
                   <div className="grid grid-cols-4 gap-1.5 pt-1">
                     <button
                       onClick={handlePet}
@@ -380,7 +439,8 @@ export default function App() {
                       onClick={() => runAction("reishou")}
                       className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-800/90 hover:bg-indigo-500/25 border border-white/10 text-[11px] font-bold transition cursor-pointer"
                     >
-                      😏 冷笑
+                      <Meh className="w-3.5 h-3.5 text-indigo-400" />
+                      冷笑
                     </button>
                     <button
                       onClick={() => runAction("toggle_frenemy")}
@@ -397,7 +457,11 @@ export default function App() {
                       onClick={() => runAction("toggle_pause")}
                       className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-800/90 hover:bg-white/10 border border-white/10 text-[11px] font-bold transition cursor-pointer"
                     >
-                      {status.paused ? <Play className="w-3.5 h-3.5 text-emerald-400" /> : <Pause className="w-3.5 h-3.5" />}
+                      {status.paused ? (
+                        <Play className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Pause className="w-3.5 h-3.5" />
+                      )}
                       {status.paused ? "再開" : "停止"}
                     </button>
                   </div>
@@ -409,7 +473,9 @@ export default function App() {
             <div className="grid grid-cols-12 gap-4 h-full">
               <div className="col-span-7 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-slate-200">📖 進化図鑑</span>
+                  <span className="text-xs font-bold text-slate-200 inline-flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-cyan-400" /> 進化図鑑
+                  </span>
                   <span className="text-[11px] font-bold text-cyan-300">
                     {status.unlocked_forms.length} / {status.all_forms.length} 解放
                   </span>
@@ -431,7 +497,11 @@ export default function App() {
                           className={`pixelated w-9 h-9 ${open ? "" : "brightness-0 opacity-35"}`}
                           draggable={false}
                         />
-                        <span className={`text-[9px] mt-1 truncate max-w-full ${open ? "text-slate-100 font-bold" : "text-slate-500"}`}>
+                        <span
+                          className={`text-[9px] mt-1 truncate max-w-full ${
+                            open ? "text-slate-100 font-bold" : "text-slate-500"
+                          }`}
+                        >
                           {open ? f.name : "？？？"}
                         </span>
                       </div>
@@ -442,18 +512,27 @@ export default function App() {
 
               <div className="col-span-5 flex flex-col gap-3">
                 <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3">
-                  <div className="text-xs font-bold text-slate-200 mb-2">📊 今日の記録</div>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span className="text-emerald-400">🌿 セロ: {formatDuration(status.today_sero_sec)}</span>
-                    <span className="text-pink-400">⚡ ドパ: {formatDuration(status.today_dopa_sec)}</span>
+                  <div className="text-xs font-bold text-slate-200 mb-2 inline-flex items-center gap-1.5">
+                    <BarChart3 className="w-3.5 h-3.5 text-sky-400" /> 今日の記録
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-1">
-                    😈 通算フレネミー発動: <b className="text-pink-300">{status.frenemy_count}回</b>
+                  <div className="flex justify-between text-xs font-bold mb-1">
+                    <span className="text-emerald-400 inline-flex items-center gap-1">
+                      <Leaf className="w-3 h-3" /> セロ: {formatDuration(status.today_sero_sec)}
+                    </span>
+                    <span className="text-pink-400 inline-flex items-center gap-1">
+                      <Zap className="w-3 h-3" /> ドパ: {formatDuration(status.today_dopa_sec)}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1 inline-flex items-center gap-1">
+                    <ShieldAlert className="w-3 h-3 text-pink-400" /> 通算フレネミー発動:{" "}
+                    <b className="text-pink-300">{status.frenemy_count}回</b>
                   </div>
                 </div>
 
                 <div className="flex-1 rounded-xl bg-white/[0.04] border border-white/10 p-3">
-                  <div className="text-xs font-bold text-slate-200 mb-2">🧠 Adaption 学習ログ</div>
+                  <div className="text-xs font-bold text-slate-200 mb-2 inline-flex items-center gap-1.5">
+                    <Brain className="w-3.5 h-3.5 text-indigo-400" /> Adaption 学習ログ
+                  </div>
                   <div className="space-y-2">
                     {status.top_apps.length === 0 ? (
                       <div className="text-xs text-slate-500">まだ利用履歴がありません</div>
@@ -493,38 +572,73 @@ export default function App() {
                     形態の即変身
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 mb-3">
-                    {[
-                      ["🌿 セロガキ", "teen_sero", "bg-emerald-600/80 hover:bg-emerald-500"],
-                      ["⚡ ドパガキ", "teen_dopa", "bg-pink-600/80 hover:bg-pink-500"],
-                      ["✨ 悟りセロガキ", "final_sero", "bg-teal-600/80 hover:bg-teal-500"],
-                      ["🔥 限界ドパガキ", "final_dopa", "bg-fuchsia-600/80 hover:bg-fuchsia-500"],
-                    ].map(([label, fid, cls]) => (
-                      <button
-                        key={fid}
-                        onClick={() => runAction("debug_set_form", { form_id: fid })}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-bold text-white transition cursor-pointer ${cls}`}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                    <button
+                      onClick={() => runAction("debug_set_form", { form_id: "teen_sero" })}
+                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-emerald-600/80 hover:bg-emerald-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
+                    >
+                      <Leaf className="w-3.5 h-3.5" /> セロガキ
+                    </button>
+                    <button
+                      onClick={() => runAction("debug_set_form", { form_id: "teen_dopa" })}
+                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-pink-600/80 hover:bg-pink-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
+                    >
+                      <Zap className="w-3.5 h-3.5" /> ドパガキ
+                    </button>
+                    <button
+                      onClick={() => runAction("debug_set_form", { form_id: "final_sero" })}
+                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-teal-600/80 hover:bg-teal-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> 悟りセロガキ
+                    </button>
+                    <button
+                      onClick={() => runAction("debug_set_form", { form_id: "final_dopa" })}
+                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-fuchsia-600/80 hover:bg-fuchsia-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
+                    >
+                      <Flame className="w-3.5 h-3.5" /> 限界ドパガキ
+                    </button>
                   </div>
 
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    バランス調整 ({status.balance})
-                  </label>
-                  <input
-                    type="range"
-                    min={-100}
-                    max={100}
-                    value={Math.round(status.balance)}
-                    onChange={(e) => runAction("debug_set_balance", { balance: Number(e.target.value) })}
-                    className="w-full accent-pink-500 cursor-pointer"
-                  />
+                  <div className="text-[11px] text-slate-400 mb-1.5 flex items-center gap-2">
+                    <span>ポイント加算テスト:</span>
+                    <span className="text-pink-300 inline-flex items-center gap-0.5">
+                      <Zap className="w-3 h-3" /> {status.dopa_pt}pt
+                    </span>
+                    <span className="text-emerald-300 inline-flex items-center gap-0.5">
+                      <Leaf className="w-3 h-3" /> {status.sero_pt}pt
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    <button
+                      onClick={() => runAction("debug_add_points", { kind: "dopa", points: 1 })}
+                      className="py-1.5 rounded-lg bg-pink-600/80 hover:bg-pink-500 text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-0.5"
+                    >
+                      <Zap className="w-3 h-3" /> +1
+                    </button>
+                    <button
+                      onClick={() => runAction("debug_add_points", { kind: "dopa", points: 5 })}
+                      className="py-1.5 rounded-lg bg-fuchsia-600/80 hover:bg-fuchsia-500 text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-0.5"
+                    >
+                      <Zap className="w-3 h-3" /> +5
+                    </button>
+                    <button
+                      onClick={() => runAction("debug_add_points", { kind: "sero", points: 1 })}
+                      className="py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-0.5"
+                    >
+                      <Leaf className="w-3 h-3" /> +1
+                    </button>
+                    <button
+                      onClick={() => runAction("debug_add_points", { kind: "sero", points: 5 })}
+                      className="py-1.5 rounded-lg bg-teal-600/80 hover:bg-teal-500 text-[11px] font-bold cursor-pointer inline-flex items-center justify-center gap-0.5"
+                    >
+                      <Leaf className="w-3 h-3" /> +5
+                    </button>
+                  </div>
                 </div>
 
                 <div className="pt-2 border-t border-white/10 space-y-1.5">
-                  <div className="text-[11px] text-slate-400">
-                    🧠 Adaption: {status.adaption_enabled ? `接続OK (${status.adaption_model})` : "ローカルモード"}
+                  <div className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                    <Brain className="w-3 h-3 text-indigo-400" /> Adaption:{" "}
+                    {status.adaption_enabled ? `接続OK (${status.adaption_model})` : "ローカルモード"}
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
@@ -535,9 +649,9 @@ export default function App() {
                     </button>
                     <button
                       onClick={() => runAction("reishou")}
-                      className="py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-xs font-bold cursor-pointer"
+                      className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-xs font-bold cursor-pointer"
                     >
-                      😏 今すぐ冷笑
+                      <Meh className="w-3.5 h-3.5" /> 今すぐ冷笑
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -565,45 +679,45 @@ export default function App() {
                 </div>
                 <button
                   onClick={() => runAction("trigger_frenemy", { frenemy_type: "close_tab", kind: "sero_meddle" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-emerald-600/75 hover:bg-emerald-500 text-xs font-bold cursor-pointer"
+                  className="text-left px-3 py-1.5 rounded-lg bg-emerald-600/75 hover:bg-emerald-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  🌿 ブラウザのタブを勝手に閉じる (Ctrl+W)
+                  <XCircle className="w-3.5 h-3.5 shrink-0" /> ブラウザのタブを勝手に閉じる (Ctrl+W)
                 </button>
                 <button
                   onClick={() => runAction("trigger_frenemy", { frenemy_type: "breathing_break", kind: "sero_meddle" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-teal-600/75 hover:bg-teal-500 text-xs font-bold cursor-pointer"
+                  className="text-left px-3 py-1.5 rounded-lg bg-teal-600/75 hover:bg-teal-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  🌿 5秒間の強制深呼吸タイムを発動
+                  <Wind className="w-3.5 h-3.5 shrink-0" /> 5秒間の強制深呼吸タイムを発動
                 </button>
                 <button
                   onClick={() => runAction("trigger_frenemy", { frenemy_type: "open_google", kind: "sero_meddle" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-xs font-bold cursor-pointer"
+                  className="text-left px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  🌿 勝手に Google / ストレッチ検索を開く
+                  <Globe className="w-3.5 h-3.5 shrink-0" /> 勝手に Google / ストレッチ検索を開く
                 </button>
                 <button
                   onClick={() => runAction("yt_command", { command: "sero_calm" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-cyan-700/80 hover:bg-cyan-600 text-xs font-bold cursor-pointer"
+                  className="text-left px-3 py-1.5 rounded-lg bg-cyan-700/80 hover:bg-cyan-600 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  🌿 YouTubeを 0.75倍速＆モノクロ化 (拡張)
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" /> YouTubeを 0.75倍速＆モノクロ化 (拡張)
                 </button>
                 <button
                   onClick={() => runAction("trigger_frenemy", { frenemy_type: "open_youtube", kind: "dopa_tempt" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-pink-600/80 hover:bg-pink-500 text-xs font-bold cursor-pointer"
+                  className="text-left px-3 py-1.5 rounded-lg bg-pink-600/80 hover:bg-pink-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  😈 勝手に YouTube を開く (ドパ誘惑)
+                  <Youtube className="w-3.5 h-3.5 shrink-0" /> 勝手に YouTube を開く (ドパ誘惑)
                 </button>
                 <button
                   onClick={() => runAction("yt_command", { command: "speed_2x" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-orange-600/80 hover:bg-orange-500 text-xs font-bold cursor-pointer flex items-center gap-1"
+                  className="text-left px-3 py-1.5 rounded-lg bg-orange-600/80 hover:bg-orange-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  <Zap className="w-3.5 h-3.5" /> YouTube動画を勝手に 2倍速 (拡張)
+                  <FastForward className="w-3.5 h-3.5 shrink-0" /> YouTube動画を勝手に 2倍速 (拡張)
                 </button>
                 <button
                   onClick={() => runAction("yt_command", { command: "scroll_shorts" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-bold cursor-pointer"
+                  className="text-left px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  ⚡ Shortsスクロール / おすすめ勝手に再生 (拡張)
+                  <SkipForward className="w-3.5 h-3.5 shrink-0" /> Shortsスクロール / おすすめ勝手に再生 (拡張)
                 </button>
               </div>
             </div>
@@ -614,7 +728,7 @@ export default function App() {
         {breathingSec !== null && (
           <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
             <Wind className="w-10 h-10 text-emerald-400 animate-pulse mb-3" />
-            <div className="text-emerald-300 text-xs font-bold mb-1">🌿 セロガキのおせっかい深呼吸タイム</div>
+            <div className="text-emerald-300 text-xs font-bold mb-1">セロガキのおせっかい深呼吸タイム</div>
             <div className="text-xl font-extrabold text-white mb-2">
               {breathingSec >= 3
                 ? `ゆっくり息を吸って…… (${breathingSec}秒)`

@@ -31,6 +31,13 @@ export interface PetStatus {
   stage: number;
   accent_color: string;
   balance: number;
+  dopa_pt: number;
+  sero_pt: number;
+  dopa_sec_mod: number;
+  sero_sec_mod: number;
+  total_pt: number;
+  point_diff: number;
+  required_diff: number;
   dopa_pct: number;
   sero_pct: number;
   evo_ratio: number;

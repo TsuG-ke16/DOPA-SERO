@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod adaption;
 mod local_api;
 mod state;
@@ -201,6 +203,13 @@ impl AppRuntime {
             "stage": form.stage,
             "accent_color": form.accent_color,
             "balance": (g.state.balance * 100.0).round() / 100.0,
+            "dopa_pt": g.state.dopa_pt(),
+            "sero_pt": g.state.sero_pt(),
+            "dopa_sec_mod": g.state.dopa_sec_mod(),
+            "sero_sec_mod": g.state.sero_sec_mod(),
+            "total_pt": g.state.total_pt(),
+            "point_diff": g.state.point_diff(),
+            "required_diff": g.state.required_diff_for_stage(),
             "dopa_pct": dopa_pct,
             "sero_pct": sero_pct,
             "evo_ratio": (evo_ratio * 10000.0).round() / 10000.0,
@@ -336,6 +345,20 @@ impl AppRuntime {
                     f.name
                 };
                 self.set_dialogue(format!("🛠 デバッグ変身！「{name}」になったよ！"), None);
+                json!({"ok": true})
+            }
+            "debug_add_points" => {
+                let kind = data.get("kind").and_then(|x| x.as_str()).unwrap_or("dopa");
+                let pts = data.get("points").and_then(|x| x.as_i64()).unwrap_or(1);
+                let form_name = {
+                    let mut g = self.inner.lock().unwrap();
+                    let f = g.state.add_debug_points(kind, pts);
+                    let p = g.save_path.clone();
+                    g.state.save(&p);
+                    f.name
+                };
+                let label = if kind == "sero" { "🌿 セロ" } else { "⚡ ドパ" };
+                self.set_dialogue(format!("🛠 {label} +{pts} pt！（現在：{form_name}）"), None);
                 json!({"ok": true})
             }
             "debug_set_balance" => {
@@ -598,6 +621,11 @@ fn toggle_main_window(app: tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 fn position_windows(app: &tauri::App) {
     if let Some(tb) = app.get_webview_window("taskbar") {
         if let Ok(Some(monitor)) = tb.current_monitor() {
@@ -621,6 +649,29 @@ fn position_windows(app: &tauri::App) {
     }
 }
 
+fn clamp_window_to_work_area(win: &tauri::Window) {
+    let Ok(Some(monitor)) = win.current_monitor() else {
+        return;
+    };
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
+    let Ok(size) = win.outer_size() else {
+        return;
+    };
+    let wa = monitor.work_area();
+    let min_x = wa.position.x;
+    let min_y = wa.position.y;
+    let max_x = (wa.position.x + wa.size.width as i32 - size.width as i32).max(min_x);
+    let max_y = (wa.position.y + wa.size.height as i32 - size.height as i32).max(min_y);
+
+    let clamped_x = pos.x.clamp(min_x, max_x);
+    let clamped_y = pos.y.clamp(min_y, max_y);
+    if clamped_x != pos.x || clamped_y != pos.y {
+        let _ = win.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = AppRuntime::new();
@@ -629,7 +680,12 @@ pub fn run() {
     let rt_upd = Arc::clone(&runtime);
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![toggle_main_window])
+        .invoke_handler(tauri::generate_handler![toggle_main_window, quit_app])
+        .on_window_event(|win, event| {
+            if let tauri::WindowEvent::Moved(_) = event {
+                clamp_window_to_work_area(win);
+            }
+        })
         .setup(move |app| {
             position_windows(app);
             tauri::async_runtime::spawn(async move {

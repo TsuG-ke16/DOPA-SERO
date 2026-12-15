@@ -1,6 +1,7 @@
 //! Automatic update checker and self-updater powered by GitHub Releases.
 
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -210,8 +211,10 @@ pub async fn download_and_install(
     );
     fs::write(&script_path, script).map_err(|e| format!("更新スクリプト作成失敗: {e}"))?;
 
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
     Command::new("cmd")
         .args(["/C", "start", "", "/MIN", script_path.to_str().unwrap_or("")])
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("更新スクリプト起動失敗: {e}"))?;
 

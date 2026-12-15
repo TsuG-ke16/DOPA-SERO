@@ -1,6 +1,6 @@
 [package]
 name = "dopa-sero-tauri"
-version = "1.0.0"
+version = "1.0.1"
 description = "DOPA vs SERO Taskbar Pet (Pure Rust + Tauri v2 + React)"
 authors = ["DOPA-SERO"]
 edition = "2021"
@@ -11,6 +11,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 tauri = { version = "2", features = [] }

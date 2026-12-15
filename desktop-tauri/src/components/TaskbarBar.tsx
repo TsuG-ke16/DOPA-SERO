@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Leaf, Pause, X, Zap } from "lucide-react";
 import { fetchStatus, spriteUrl } from "../api";
 import type { PetStatus } from "../types";
 
@@ -47,8 +48,6 @@ export function TaskbarBar() {
       ? "from-emerald-400 via-teal-400 to-sky-400"
       : "from-sky-400 via-indigo-400 to-purple-400";
 
-  const knobLeft = status ? `${Math.max(4, Math.min(96, 100 - status.dopa_pct))}%` : "50%";
-
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     pressRef.current = { x: e.screenX, y: e.screenY, dragged: false };
@@ -71,14 +70,33 @@ export function TaskbarBar() {
     }
   };
 
+  const handleQuit = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    invoke("quit_app").catch(() => {});
+  };
+
   return (
     <div
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        invoke("toggle_main_window").catch(() => {});
+      }}
       title="クリックで詳細を開閉 / ドラッグで移動"
-      className={`w-full h-full p-[1.5px] rounded-xl bg-gradient-to-r ${borderGrad} cursor-pointer shadow-lg`}
+      className={`group relative w-full h-full p-[1.5px] rounded-xl bg-gradient-to-r ${borderGrad} cursor-pointer shadow-lg`}
     >
+      <button
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseUp={(e) => e.stopPropagation()}
+        onClick={handleQuit}
+        title="アプリを終了"
+        className="opacity-0 group-hover:opacity-100 absolute -top-0.5 -right-0.5 z-20 w-4 h-4 rounded-full bg-slate-900/90 hover:bg-red-500 text-slate-300 hover:text-white flex items-center justify-center border border-white/20 transition cursor-pointer"
+      >
+        <X className="w-2.5 h-2.5" />
+      </button>
+
       <div className="w-full h-full rounded-[10.5px] bg-[#0b1020]/95 backdrop-blur-md flex items-center overflow-hidden px-2 gap-2.5">
         {/* Mini walking stage */}
         <div className="relative w-[96px] h-[38px] rounded-lg overflow-hidden bg-[#120b29] border border-white/10 shrink-0">
@@ -101,43 +119,48 @@ export function TaskbarBar() {
           )}
         </div>
 
-        {/* Right HUD */}
+        {/* Right HUD (Points display with SVG icons) */}
         <div className="flex-1 min-w-0 flex flex-col justify-center gap-1 pr-1">
           <div className="flex items-center justify-between text-[10px] font-bold tracking-tight">
             <span className="truncate text-slate-100">
               {status?.name ?? "接続中..."}
             </span>
             <span
-              className={
+              className={`inline-flex items-center gap-0.5 ${
                 status?.activity === "dopa"
                   ? "text-pink-400"
                   : status?.activity === "sero"
                     ? "text-emerald-400"
                     : "text-slate-400"
-              }
+              }`}
             >
-              {status?.paused
-                ? "PAUSE"
-                : status?.activity === "dopa"
-                  ? "⚡DOPA"
-                  : status?.activity === "sero"
-                    ? "🌿SERO"
-                    : "IDLE"}
+              {status?.paused ? (
+                <>
+                  <Pause className="w-2.5 h-2.5" /> PAUSE
+                </>
+              ) : status?.activity === "dopa" ? (
+                <>
+                  <Zap className="w-2.5 h-2.5" /> DOPA
+                </>
+              ) : status?.activity === "sero" ? (
+                <>
+                  <Leaf className="w-2.5 h-2.5" /> SERO
+                </>
+              ) : (
+                "IDLE"
+              )}
             </span>
           </div>
 
-          {/* Gradient balance bar */}
-          <div className="relative h-2 rounded-full bg-slate-800 overflow-visible">
-            <div className="absolute inset-0 rounded-full bg-gradient-to-r from-pink-500 via-purple-500/70 to-emerald-400 opacity-90" />
-            <div
-              style={{ left: knobLeft }}
-              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-3.5 rounded-full bg-cyan-200 border border-slate-950 shadow-[0_0_8px_rgba(34,211,238,0.9)] transition-[left] duration-300"
-            />
-          </div>
-
-          <div className="flex items-center justify-between text-[9px] font-semibold">
-            <span className="text-pink-400">DOPA {status?.dopa_pct ?? 50}%</span>
-            <span className="text-emerald-400">SERO {status?.sero_pct ?? 50}%</span>
+          <div className="grid grid-cols-2 gap-1 text-[10px] font-extrabold">
+            <div className="px-1.5 py-0.5 rounded bg-pink-500/15 border border-pink-400/30 text-pink-300 flex items-center justify-center gap-0.5">
+              <Zap className="w-2.5 h-2.5 shrink-0" />
+              <span>{status?.dopa_pt ?? 0}pt</span>
+            </div>
+            <div className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 flex items-center justify-center gap-0.5">
+              <Leaf className="w-2.5 h-2.5 shrink-0" />
+              <span>{status?.sero_pt ?? 0}pt</span>
+            </div>
           </div>
         </div>
       </div>
