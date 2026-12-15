@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    font-family: "Yu Gothic UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: #f8fafc;
+  }
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+@keyframes float-slow {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes bounce-dopa {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-9px) scale(1.03); }
+}
+
+@keyframes heart-pop {
+  0% { opacity: 1; transform: translateY(0) scale(0.8); }
+  100% { opacity: 0; transform: translateY(-34px) scale(1.3); }
+}
+
+@keyframes grid-scroll {
+  from { background-position: 0 0; }
+  to { background-position: 0 28px; }
+}
+
+.animate-float-slow {
+  animation: float-slow 2.2s ease-in-out infinite;
+}
+
+.animate-bounce-dopa {
+  animation: bounce-dopa 0.55s ease-in-out infinite;
+}
+
+.animate-heart-pop {
+  animation: heart-pop 0.9s ease-out forwards;
+}
+
+.synth-grid {
+  background-image:
+    linear-gradient(to right, rgba(236, 72, 153, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(236, 72, 153, 0.34) 1px, transparent 1px);
+  background-size: 28px 28px;
+  transform: perspective(220px) rotateX(60deg);
+  transform-origin: center top;
+  animation: grid-scroll 1.6s linear infinite;
+}

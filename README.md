@@ -1,69 +1,38 @@
-# ドパガキ＆セロガキ育成ソフト (Dopa-Sero-Gaki)
+# DOPA vs SERO（ドパガキ＆セロガキ育成ソフト）
 
-パソコンの作業内容に応じて、**タスクバーに常駐するドット絵キャラクター** が **セロガキ**（穏やか集中体）か **ドパガキ**（脳汁ドバドバ体）に成長する Windows デスクトップアプリ ＋ YouTube 連携拡張機能です。
+パソコンの作業内容に応じて、**タスクバーに常駐するドット絵キャラクター** が **セロガキ**（穏やか集中体）か **ドパガキ**（脳汁ドバドバ体）に成長する **Pure Rust (Tauri v2) ＋ React ＋ Tailwind CSS** 製 Windows デスクトップアプリ ＋ YouTube 連携拡張機能です。
 
 ## 主な機能
-- **タスクバーヒーロー風の常駐ミニステージ**：Windows タスクバーのすぐ上に常駐し、キャラが歩き回ったり跳ねたりします（左ドラッグで移動、左クリックで詳細画面を開閉、右クリックで各種メニュー）。
-- **自動行動判定**：
-  - **セロガキ**：エディター（VS Code, Cursor, Visual Studio, JetBrains系, ターミナル等）、Google 検索・ドキュメント・GitHub など
-  - **ドパガキ**：YouTube・TikTok・X・Twitch・Netflix・Steam や各種 PC ゲームなど
-  - **離席自動検知**：90秒以上操作がないと自動でカウント停止
-- **フレネミー機能**（ON/OFF 可能）：
-  - **セロガキ**：ドパ活動が続くと 3 秒カウントダウン後に誘惑タブを閉じる／最小化（阻止ボタン付き、エディターの未保存ファイルは閉じない安全設計）
-  - **ドパガキ**：作業中に YouTube を開いたりウィンドウを最小化
-- **YouTube 連携拡張機能（Manifest V3）**：
-  - ドパガキ状態のとき、YouTube の背景を中央軸回転のパチンコ風レインボーに変化（既存ボタンUIは変更しない）
-  - 動画を勝手に 2.0 倍速化、Shorts の自動スクロール、通常動画/ホームでのおすすめ動画自動再生
-  - アクション発動時にタスクバーのドパガキが吹き出しで報告
-- **デバッグモード**：全 11 形態の即時切替、バランススライダー、各フレネミーアクションの手動発動に対応。
+- **完全単体 `.exe`（Python 不要）**：Win32 アクティブウィンドウ監視・離席検知・進化・フレネミー・Adaption Labs API・ローカル HTTP API をすべて Rust ネイティブで内蔵しています。
+- **タスクバーヒーロー風の常駐ミニバー**：ドラッグで好きな位置へ移動、クリックで横長 2 カラムのモダン詳細ウィンドウを開閉できます。
+- **Adaption Labs API 連携（趣味・二つ名・文脈セリフ・冷笑システム）**：起動しているゲームやソフトの履歴からキャラの趣味タグ・二つ名・セリフ・冷笑コメントをリアルタイムに生成します（オフライン時自動フォールバック付き）。
+- **フレネミー機能（ON/OFF 可能）**：
+  - **セロガキ**：誘惑タブ閉じ（`Ctrl+W`）・0.75倍速＆モノクロ化・5秒深呼吸タイム・Google/ストレッチ検索起動・最小化
+  - **ドパガキ**：勝手に YouTube 起動・2倍速化・Shorts 自動スクロール・おすすめ動画自動再生・最小化
+- **YouTube 拡張機能（Manifest V3）**：ドパガキ時は中央軸回転のパチンコ風レインボー背景（ボタン UI は変更しない）、セロガキ時は 0.75 倍速＆モノクロ化に対応。
+- **進化図鑑＆デバッグタブ**：全 11 形態の解放コレクション、よく使うアプリ TOP 5、各種デバッグ操作を内蔵。
 
 ## ディレクトリ構成
 ```text
-dopa-sero-gaki/
-├── main.py                  # エントリーポイント（DPI設定・二重起動防止・ログ初期化）
-├── 起動.bat                  # コンソールなしで起動
-├── requirements.txt         # 依存パッケージ (Pillow, pystray)
-├── .env.example             # 将来の Adaption API / トークン設定用テンプレート
-├── core/
-│   ├── monitor.py           # Win32 アクティブウィンドウ監視＆判定
-│   ├── pet_state.py         # 成長・進化ロジック＆安全なJSON永続化
-│   ├── frenemy.py           # フレネミーアクション実行
-│   ├── pixel_art.py         # 16x16 ドット絵スプライト＆トレイアイコン生成
-│   ├── local_api.py         # セキュアなローカルHTTP API (127.0.0.1:18429)
-│   └── logging_setup.py     # ローテーションログ (logs/app.log)
-├── integrations/
-│   └── adaption_client.py   # 今後の Adaption API 連携用非同期クライアント
-├── ui/
-│   ├── win32_utils.py       # Win32 タスクバー座標・オーバーレイ制御
-│   ├── taskbar_widget.py    # タスクバー常駐ミニステージ＆吹き出し
-│   ├── dialogs.py           # ルール設定・デバッグ画面・カウントダウントースト
-│   └── app_controller.py    # メインコントローラ・詳細ウィンドウ・システムトレイ
-├── youtube-extension/       # Chrome / Edge 用 Manifest V3 拡張機能
-└── tests/
-    └── test_core.py         # コアロジック＆セキュリティ自動テスト
+DOPA-SERO/
+├── セットアップ.bat          # 初回ワンクリック構築（自動管理者昇格・Chrome拡張5秒ガイド付き）
+├── setup.ps1                # Node.js / Rust 自動導入＆リリースビルド
+├── 起動.bat                  # 単体 .exe 起動（管理者権限不要）
+├── build_release.ps1        # 配布用インストーラー (.exe / .msi) 生成
+├── .env.example             # Adaption API キー設定テンプレート
+├── desktop-tauri/           # Tauri v2 (Rust) + React + TypeScript + Tailwind CSS
+│   ├── public/sprites/      # 全11形態×2フレームの透過ドット絵PNG
+│   ├── src/                 # React UI (App.tsx, TaskbarBar.tsx, api.ts)
+│   └── src-tauri/src/       # Pure Rust バックエンド (win32.rs, state.rs, adaption.rs, local_api.rs, lib.rs)
+└── youtube-extension/       # Chrome / Edge 用 Manifest V3 拡張機能
 ```
 
 ## セキュリティ設計
-- **ループバック限定＆DNS Rebinding 対策**：ローカル API は `127.0.0.1` のみにバインドし、`Host` ヘッダを厳格検証します。
-- **CORS 制限**：ワイルドカード CORS (`*`) を使用せず、`chrome-extension://` / `moz-extension://` 以外のクロスオリジン要求を `403` で拒否します。
-- **入力サニタイズ＆レート制限**：`/event` へのメッセージ長制限・制御文字除去・HEXカラー検証・レート制限（`429`）を実装しています。
-- **XSS 対策**：拡張機能側で `innerHTML` を一切使用せず、`textContent` と DOM API のみで描画しています。
-- **秘密情報の分離**：将来の Adaption API キーやローカル認証トークンは環境変数（`.env`）で管理し、`save_data.json` には保存しません。
+- ローカル HTTP API (`127.0.0.1:18429`) はループバック限定バインド・`Host` ヘッダ検証（DNS Rebinding 対策）・`Origin` 制限（拡張機能＆Tauri のみ許可）・レート制限・入力サニタイズを実装。
+- YouTube 拡張機能は `innerHTML` 不使用（XSS 対策）。
+- API キー（`.env`）および個人利用履歴（`save_data.json`）は `.gitignore` で除外。
 
 ## セットアップ＆起動
-```powershell
-python -m venv .venv
-.\.venv\Scripts\pip install -r requirements.txt
-.\.venv\Scripts\pythonw.exe main.py
-```
-または `起動.bat` をダブルクリックします。
-
-### YouTube 拡張機能の読み込み（Chrome / Edge）
-1. `chrome://extensions`（Edge は `edge://extensions`）を開く
-2. **デベロッパー モード** を ON
-3. **パッケージ化されていない拡張機能を読み込む** で `youtube-extension` フォルダを選択
-
-## テスト実行
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
+1. **`セットアップ.bat`** をダブルクリック（Node.js / Rust 確認〜ビルド〜Chrome 拡張ガイドまで自動）
+2. Adaption API を使う場合は `.env` に `ADAPTION_API_KEY` を記入
+3. **`起動.bat`** をダブルクリックで起動
