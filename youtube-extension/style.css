@@ -1,0 +1,104 @@
+/* Dopagaki Pachinko-style Center-Rotating Conic Rainbow Background for YouTube
+   (Background only — all buttons & UI elements remain untouched) */
+
+@keyframes dopa-pachinko-spin {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+html.dopa-rainbow-active {
+  --yt-spec-base-background: transparent !important;
+  --yt-spec-general-background-a: transparent !important;
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Fullscreen center-anchored rotating conic rainbow layer behind YouTube */
+html.dopa-rainbow-active::before {
+  content: "" !important;
+  position: fixed !important;
+  top: 50% !important;
+  left: 50% !important;
+  width: 220vmax !important;
+  height: 220vmax !important;
+  z-index: -1 !important;
+  pointer-events: none !important;
+  background: conic-gradient(
+    from 0deg,
+    #ff003c 0deg,
+    #ff8800 52deg,
+    #ffee00 103deg,
+    #00ff6a 154deg,
+    #00e5ff 206deg,
+    #3b5bff 257deg,
+    #ff00ea 309deg,
+    #ff003c 360deg
+  ) !important;
+  transform-origin: center center !important;
+  will-change: transform !important;
+  animation: dopa-pachinko-spin 14s linear infinite !important;
+}
+
+/* Final Dopagaki: slightly faster spin */
+html.dopa-rainbow-active.dopa-rainbow-hyper::before {
+  animation-duration: 7s !important;
+}
+
+/* Make only outer page/layout backgrounds transparent so the spinning rainbow shows through */
+html.dopa-rainbow-active body,
+html.dopa-rainbow-active ytd-app,
+html.dopa-rainbow-active #page-manager,
+html.dopa-rainbow-active ytd-browse,
+html.dopa-rainbow-active ytd-watch-flexy,
+html.dopa-rainbow-active ytd-search,
+html.dopa-rainbow-active ytd-two-column-browse-results-renderer,
+html.dopa-rainbow-active #columns,
+html.dopa-rainbow-active #primary,
+html.dopa-rainbow-active #secondary,
+html.dopa-rainbow-active #masthead-container,
+html.dopa-rainbow-active #background.ytd-masthead,
+html.dopa-rainbow-active #guide-content,
+html.dopa-rainbow-active ytd-mini-guide-renderer,
+html.dopa-rainbow-active #chips-wrapper,
+html.dopa-rainbow-active ytd-feed-filter-chip-bar-renderer,
+html.dopa-rainbow-active #frosted-glass.with-chipbar,
+html.dopa-rainbow-active #frosted-glass.without-chipbar {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Temporary non-intrusive toast when Dopagaki speeds up or scrolls Shorts */
+#dopa-gaki-mini-toast {
+  position: fixed;
+  top: 72px;
+  right: 20px;
+  z-index: 2147483645;
+  padding: 9px 15px;
+  border-radius: 10px;
+  font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.92);
+  border: 2px solid #f472b6;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+#dopa-gaki-mini-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Serogaki calm prank: soothing grayscale filter to reduce overstimulation */
+html.sero-calm-mono {
+  filter: grayscale(85%) contrast(0.95) !important;
+  transition: filter 0.8s ease !important;
+}

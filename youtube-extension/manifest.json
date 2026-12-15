@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "ドパガキ YouTube レインボーモード",
+  "version": "1.0.0",
+  "description": "ドパガキ＆セロガキ育成ソフトと連携し、ドパガキ状態のときにYouTubeの背景をゲーミング虹色にします。",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:18429/*"
+  ],
+  "icons": {
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ドパガキ YouTube レインボー"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.youtube.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "style.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
