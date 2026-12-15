@@ -1,6 +1,7 @@
 mod adaption;
 mod local_api;
 mod state;
+mod updater;
 mod win32;
 
 use std::path::PathBuf;
@@ -13,6 +14,7 @@ use tauri::{Manager, PhysicalPosition};
 
 use crate::adaption::{fetch_adaption_advice, AdaptionConfig, AdaptionObservation};
 use crate::state::{classify_window, resolve_data_dir, Classification, PetState, FORMS};
+use crate::updater::{check_latest_release, download_and_install, UpdateInfo};
 use crate::win32::{close_browser_tab, get_active_window_info, is_browser_process, minimize_window, open_url};
 
 pub struct RuntimeInner {
@@ -35,6 +37,7 @@ pub struct RuntimeInner {
     pub frenemy_seq: u64,
     pub recent_dialogues: Vec<String>,
     pub last_adaption_ts: Instant,
+    pub update_info: UpdateInfo,
 }
 
 pub struct AppRuntime {
@@ -80,6 +83,7 @@ impl AppRuntime {
                 frenemy_seq: 0,
                 recent_dialogues: Vec::new(),
                 last_adaption_ts: Instant::now() - Duration::from_secs(60),
+                update_info: UpdateInfo::default(),
             }),
             adaption_cfg,
             http_client: reqwest::Client::new(),
@@ -221,11 +225,64 @@ impl AppRuntime {
             "adaption_enabled": self.adaption_cfg.enabled(),
             "adaption_model": self.adaption_cfg.model,
             "pending_frenemy": g.pending_frenemy,
+            "update_info": g.update_info,
             "yt_command": {
                 "id": g.yt_cmd_id,
                 "action": g.yt_cmd_action,
             }
         })
+    }
+
+    pub fn spawn_update_check(self: &Arc<Self>) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.update_info.status == "downloading" || g.update_info.status == "installing" {
+                return;
+            }
+            g.update_info.status = "checking".into();
+            g.update_info.error.clear();
+        }
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            let info = check_latest_release(&rt.http_client).await;
+            let mut g = rt.inner.lock().unwrap();
+            if info.available {
+                g.current_dialogue = format!(
+                    "🆕 新バージョン v{} が届いてるよ！上のボタンからアップデートしてね！",
+                    info.latest_version
+                );
+                g.dialogue_accent = "#38BDF8".into();
+                g.dialogue_seq += 1;
+            }
+            g.update_info = info;
+        });
+    }
+
+    pub fn spawn_apply_update(self: &Arc<Self>) -> bool {
+        let (url, name) = {
+            let mut g = self.inner.lock().unwrap();
+            if !g.update_info.available || g.update_info.download_url.is_empty() {
+                return false;
+            }
+            if g.update_info.status == "downloading" || g.update_info.status == "installing" {
+                return true;
+            }
+            g.update_info.status = "downloading".into();
+            g.update_info.error.clear();
+            (
+                g.update_info.download_url.clone(),
+                g.update_info.asset_name.clone(),
+            )
+        };
+        let rt = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Err(err) = download_and_install(&rt.http_client, &url, &name).await {
+                let mut g = rt.inner.lock().unwrap();
+                g.update_info.status = "error".into();
+                g.update_info.error = err;
+            }
+        });
+        true
     }
 
     pub fn handle_action(self: &Arc<Self>, data: &Value) -> Value {
@@ -320,6 +377,14 @@ impl AppRuntime {
                 let mut g = self.inner.lock().unwrap();
                 g.pending_frenemy = None;
                 json!({"ok": true})
+            }
+            "check_update" => {
+                self.spawn_update_check();
+                json!({"ok": true})
+            }
+            "apply_update" => {
+                let started = self.spawn_apply_update();
+                json!({"ok": started})
             }
             "reset_growth" => {
                 {
@@ -561,6 +626,7 @@ pub fn run() {
     let runtime = AppRuntime::new();
     let rt_api = Arc::clone(&runtime);
     let rt_mon = Arc::clone(&runtime);
+    let rt_upd = Arc::clone(&runtime);
 
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![toggle_main_window])
@@ -571,6 +637,10 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(async move {
                 run_monitor_loop(rt_mon).await;
+            });
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                rt_upd.spawn_update_check();
             });
             Ok(())
         })

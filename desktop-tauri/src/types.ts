@@ -11,6 +11,17 @@ export interface TopAppItem {
   sec: number;
 }
 
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  available: boolean;
+  download_url: string;
+  asset_name: string;
+  release_url: string;
+  status: "idle" | "checking" | "available" | "up_to_date" | "downloading" | "installing" | "error";
+  error: string;
+}
+
 export interface PetStatus {
   form_id: string;
   name: string;
@@ -44,4 +55,5 @@ export interface PetStatus {
   adaption_enabled: boolean;
   adaption_model: string;
   pending_frenemy: { id: number; type: string; text: string } | null;
+  update_info?: UpdateInfo;
 }
