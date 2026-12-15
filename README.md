@@ -30,9 +30,11 @@ DOPA-SERO/
 ## セキュリティ設計
 - ローカル HTTP API (`127.0.0.1:18429`) はループバック限定バインド・`Host` ヘッダ検証（DNS Rebinding 対策）・`Origin` 制限（拡張機能＆Tauri のみ許可）・レート制限・入力サニタイズを実装。
 - YouTube 拡張機能は `innerHTML` 不使用（XSS 対策）。
-- API キー（`.env`）および個人利用履歴（`save_data.json`）は `.gitignore` で除外。
+- API キー（`.env` / `adaption_settings.json`）および個人利用履歴（`save_data.json`）は `.gitignore` で除外。
 
 ## セットアップ＆起動
 1. **`セットアップ.bat`** をダブルクリック（Node.js / Rust 確認〜ビルド〜Chrome 拡張ガイドまで自動）
 2. Adaption API を使う場合は `.env` に `ADAPTION_API_KEY` を記入
+   - exe だけを配る場合などは、アプリの「設定」タブからも APIキー（とモデル名）を入力できます。設定タブで保存した値が `.env` より優先され、保存先はアプリと同じフォルダの `adaption_settings.json`（`.gitignore` 済み）です。
+   - 設定タブのキー保存は exe と同じフォルダに書き込むので、Program Files など書き込めない場所に置いた exe（MSI でのインストール）では保存できません。exe はデスクトップやダウンロードなど書き込める場所に置いてください。
 3. **`起動.bat`** をダブルクリックで起動

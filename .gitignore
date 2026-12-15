@@ -5,6 +5,8 @@ __pycache__/
 .env
 save_data.json
 save_data.json.tmp
+adaption_settings.json
+adaption_settings.json.tmp
 logs/
 .pytest_cache/
 desktop-tauri/node_modules/
