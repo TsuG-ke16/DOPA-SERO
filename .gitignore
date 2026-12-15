@@ -7,3 +7,7 @@ save_data.json
 save_data.json.tmp
 logs/
 .pytest_cache/
+desktop-tauri/node_modules/
+desktop-tauri/dist/
+desktop-tauri/src-tauri/target/
+desktop-tauri/src-tauri/gen/

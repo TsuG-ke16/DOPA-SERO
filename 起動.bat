@@ -1,3 +1,7 @@
 @echo off
 cd /d "%~dp0"
-start "" ".\.venv\Scripts\pythonw.exe" "main.py"
+if exist ".\desktop-tauri\src-tauri\target\release\dopa-sero-tauri.exe" (
+    start "" ".\desktop-tauri\src-tauri\target\release\dopa-sero-tauri.exe"
+) else (
+    start "" ".\desktop-tauri\src-tauri\target\debug\dopa-sero-tauri.exe"
+)
