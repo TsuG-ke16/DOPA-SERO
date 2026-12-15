@@ -955,8 +955,9 @@ function SettingsTab({ status, onSaved }: { status: PetStatus; onSaved: () => Pr
       <div className="col-span-5 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-2 text-[11px] leading-relaxed text-slate-400">
         <div className="text-xs font-bold text-slate-200">キーの保存について</div>
         <p>
-          キーはこのPCの、アプリと同じフォルダの <span className="text-slate-200">adaption_settings.json</span>{" "}
-          にだけ保存されます。exe を人に渡すときはこのファイルを一緒に渡さないでください。
+          キーはこのPCのアプリ用データフォルダ（%APPDATA%\com.dopasero.pet）の{" "}
+          <span className="text-slate-200">adaption_settings.json</span> にだけ保存されます。exe
+          やインストーラーには入りません。
         </p>
         <p>設定画面で保存したキーは .env のキーより優先されます。保存するとすぐ反映され、再起動はいりません。</p>
         <p>

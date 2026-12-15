@@ -6,7 +6,7 @@ mod state;
 mod updater;
 mod win32;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 use tauri::{Manager, PhysicalPosition};
 
 use crate::adaption::{
-    fetch_adaption_advice, AdaptionConfig, AdaptionObservation, AdaptionSettings, DEFAULT_MODEL,
+    fetch_adaption_advice, migrate_settings, AdaptionConfig, AdaptionObservation, AdaptionSettings,
+    DEFAULT_MODEL,
 };
 use crate::state::{classify_window, resolve_data_dir, Classification, PetState, FORMS};
 use crate::updater::{check_latest_release, download_and_install, UpdateInfo};
@@ -46,8 +47,11 @@ pub struct RuntimeInner {
 
 pub struct AppRuntime {
     pub inner: Mutex<RuntimeInner>,
-    /// save_data.json / .env / adaption_settings.json を置くフォルダ
+    /// save_data.json / .env を置くフォルダ（cwd か exe の隣）
     pub data_dir: PathBuf,
+    /// adaption_settings.json を置くフォルダ。setup で %APPDATA%\com.dopasero.pet に決まる
+    /// （それまでは data_dir）。インストーラー版は exe の隣に書けないことがあるため分けている
+    pub settings_dir: RwLock<PathBuf>,
     /// 設定画面から保存したら差し替えるので RwLock（読むのは多い・書くのはまれ）
     pub adaption_cfg: RwLock<AdaptionConfig>,
     pub http_client: reqwest::Client,
@@ -58,7 +62,8 @@ impl AppRuntime {
     pub fn new() -> Arc<Self> {
         let data_dir = resolve_data_dir();
         let save_path = data_dir.join("save_data.json");
-        let adaption_cfg = AdaptionConfig::load(&data_dir);
+        // ここでは .env だけで作る。設定ファイルは setup で init_settings_dir が読む
+        let adaption_cfg = AdaptionConfig::load_env(&data_dir);
         let state = PetState::load(&save_path);
         let init_dialogue = state.pick_dialogue("neutral");
         let init_accent = state.get_form().accent_color.to_string();
@@ -92,6 +97,7 @@ impl AppRuntime {
                 last_adaption_ts: Instant::now() - Duration::from_secs(60),
                 update_info: UpdateInfo::default(),
             }),
+            settings_dir: RwLock::new(data_dir.clone()),
             data_dir,
             adaption_cfg: RwLock::new(adaption_cfg),
             http_client: reqwest::Client::new(),
@@ -454,6 +460,20 @@ impl AppRuntime {
         }
     }
 
+    /// setup から1回だけ呼ぶ。設定フォルダを決め、旧保存先（exe の隣）からの移行をしてから
+    /// adaption_settings.json を読み直す。失敗しても起動は止めない。
+    pub fn init_settings_dir(&self, dir: PathBuf) {
+        // 前のバージョンで exe の隣に保存したキーを引き継ぐ（コピーのみ。元は消さない）
+        migrate_settings(&self.data_dir, &dir);
+        let cfg = AdaptionConfig::load_settings(&dir);
+        if let Ok(mut g) = self.settings_dir.write() {
+            *g = dir;
+        }
+        if let Ok(mut g) = self.adaption_cfg.write() {
+            *g = cfg;
+        }
+    }
+
     /// 設定画面からの保存。ファイルに書いたあと、実行中の設定を差し替える（再起動不要）。
     /// 戻り値にキー本体は入れない（マスクした末尾4文字だけ）。
     pub fn save_adaption_settings(
@@ -462,10 +482,16 @@ impl AppRuntime {
         model: Option<String>,
         clear_key: bool,
     ) -> Result<Value, String> {
+        // ロックはパスのコピーを取るまでだけ持つ
+        let dir = self
+            .settings_dir
+            .read()
+            .map_err(|_| "設定フォルダを確認できませんでした。アプリを再起動してください".to_string())?
+            .clone();
         // 今のファイルが読めないときは保存を中止する（空扱いで上書きすると保存済みキーが消えるため）
-        let mut settings = AdaptionSettings::load_strict(&self.data_dir)?;
+        let mut settings = AdaptionSettings::load_strict(&dir)?;
         settings.apply_update(api_key, model, clear_key)?;
-        settings.save(&self.data_dir)?;
+        settings.save(&dir)?;
 
         // ファイルも .env も読み直さず、手元の settings と環境変数（.env は起動時に読込済み）から作る
         let new_cfg = AdaptionConfig::from_settings_and_env(&settings);
@@ -695,6 +721,15 @@ fn save_adaption_settings(
     runtime.save_adaption_settings(api_key, model, clear_key)
 }
 
+/// adaption_settings.json の置き場所。Windows では %APPDATA%\com.dopasero.pet（identifier）。
+/// 取れない・作れないときは今まで通り data_dir（exe の隣）にする
+fn resolve_settings_dir(app: &tauri::App, fallback: &Path) -> PathBuf {
+    match app.path().app_data_dir() {
+        Ok(dir) if std::fs::create_dir_all(&dir).is_ok() => dir,
+        _ => fallback.to_path_buf(),
+    }
+}
+
 fn position_windows(app: &tauri::App) {
     if let Some(tb) = app.get_webview_window("taskbar") {
         if let Ok(Some(monitor)) = tb.current_monitor() {
@@ -747,6 +782,8 @@ pub fn run() {
     let rt_api = Arc::clone(&runtime);
     let rt_mon = Arc::clone(&runtime);
     let rt_upd = Arc::clone(&runtime);
+    // runtime は .manage に move するので、setup で使う分を先に作っておく
+    let rt_setup = Arc::clone(&runtime);
 
     tauri::Builder::default()
         // Tauri コマンドから State<Arc<AppRuntime>> として受け取れるように登録
@@ -763,6 +800,9 @@ pub fn run() {
         })
         .setup(move |app| {
             position_windows(app);
+            // 設定フォルダを決めてキーを読み直す（local API と監視ループが動き出す前に）
+            let settings_dir = resolve_settings_dir(app, &rt_setup.data_dir);
+            rt_setup.init_settings_dir(settings_dir);
             tauri::async_runtime::spawn(async move {
                 local_api::start_local_api(rt_api).await;
             });

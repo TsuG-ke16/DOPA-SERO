@@ -24,7 +24,8 @@ const SYSTEM_INSTRUCTIONS: &str = r#"あなたはWindowsタスクバーに常駐
   "frenemy_cooldown_sec": 45
 }"#;
 
-/// 設定画面から保存する設定ファイル名（save_data.json と同じフォルダに置く）
+/// 設定画面から保存する設定ファイル名。置き場所はアプリ用データフォルダ
+/// （Windows では %APPDATA%\com.dopasero.pet）。取れないときは save_data.json と同じフォルダ。
 pub const SETTINGS_FILE: &str = "adaption_settings.json";
 const MAX_KEY_LEN: usize = 512;
 const MAX_MODEL_LEN: usize = 128;
@@ -139,7 +140,7 @@ impl AdaptionSettings {
         let json = serde_json::to_string_pretty(self).map_err(|_| "設定の変換に失敗しました".to_string())?;
         let tmp = data_dir.join(format!("{SETTINGS_FILE}.tmp"));
         if fs::write(&tmp, json).is_err() {
-            return Err("保存先フォルダに書き込めません（アプリのフォルダの書き込み権限を確認してください）".into());
+            return Err("保存先フォルダに書き込めません（設定フォルダの書き込み権限を確認してください）".into());
         }
         if fs::rename(&tmp, &path).is_err() {
             let _ = fs::remove_file(&tmp);
@@ -251,15 +252,21 @@ impl std::fmt::Debug for AdaptionConfig {
 }
 
 impl AdaptionConfig {
-    /// .env（既存の環境変数は上書きしない）→ 環境変数 → 設定ファイルを読み、優先順位で決める
-    pub fn load(data_dir: &Path) -> Self {
-        load_dotenv(&data_dir.join(".env"));
-        let settings = AdaptionSettings::load(data_dir);
-        Self::from_settings_and_env(&settings)
+    /// 起動直後用。.env（既存の環境変数は上書きしない）を読み、env だけで作る。
+    /// 設定ファイルはアプリ用データフォルダが決まってから load_settings で読む。
+    pub fn load_env(env_dir: &Path) -> Self {
+        load_dotenv(&env_dir.join(".env"));
+        Self::from_settings_and_env(&AdaptionSettings::default())
+    }
+
+    /// 設定フォルダの adaption_settings.json と環境変数から作る。
+    /// .env は load_env で読込済みなのでここでは読まない（二重に読まない）。
+    pub fn load_settings(settings_dir: &Path) -> Self {
+        Self::from_settings_and_env(&AdaptionSettings::load(settings_dir))
     }
 
     /// 手元の設定と環境変数から作る（ファイルも .env も読み直さない）。
-    /// .env は起動時の load で環境変数に入っているので、ここでは env を読むだけでよい。
+    /// .env は起動時の load_env で環境変数に入っているので、ここでは env を読むだけでよい。
     pub fn from_settings_and_env(settings: &AdaptionSettings) -> Self {
         let env_key = std::env::var("ADAPTION_API_KEY").ok();
         let env_model = std::env::var("ADAPTION_MODEL").ok();
@@ -315,6 +322,20 @@ impl AdaptionConfig {
             "model": self.model,
             "model_source": self.model_source.as_str(),
         })
+    }
+}
+
+/// 旧保存先（exe の隣）から新しい設定フォルダへ adaption_settings.json をコピーする。
+/// 新しい方に既にあるとき・旧い方に無い／読めないときは何もしない。元のファイルは消さない。
+/// コピーしたら true。
+pub fn migrate_settings(from: &Path, to: &Path) -> bool {
+    if to.join(SETTINGS_FILE).exists() || !from.join(SETTINGS_FILE).is_file() {
+        return false;
+    }
+    // 壊れたファイルを空扱いでコピーしないよう、厳しい方で読む
+    match AdaptionSettings::load_strict(from) {
+        Ok(settings) => settings.save(to).is_ok() && to.join(SETTINGS_FILE).exists(),
+        Err(_) => false,
     }
 }
 
@@ -656,7 +677,7 @@ mod tests {
         assert!(!dir.0.join(format!("{SETTINGS_FILE}.tmp")).exists());
 
         // 設定ファイルのキーは環境変数より強いので、実際の環境変数があっても settings になる
-        let cfg = AdaptionConfig::load(&dir.0);
+        let cfg = AdaptionConfig::load_settings(&dir.0);
         assert_eq!(cfg.api_key, "sk-settings-1234abcd");
         assert_eq!(cfg.key_source, KeySource::Settings);
         assert_eq!(cfg.model, "my-model");
@@ -876,6 +897,40 @@ mod tests {
         // 設定画面のキーがあればそちらが使われる
         let cfg = AdaptionConfig::resolve(&settings("sk-settings-1234abcd", ""), Some(ENV_KEY_PLACEHOLDER), None);
         assert_eq!(cfg.key_source, KeySource::Settings);
+    }
+
+    #[test]
+    fn migrate_copies_when_only_old_exists() {
+        let old = TempDir::new("migrate_old");
+        let new = TempDir::new("migrate_new");
+        let s = settings("sk-old-place-1234abcd", "old-model");
+        s.save(&old.0).unwrap();
+
+        assert!(migrate_settings(&old.0, &new.0));
+        assert_eq!(AdaptionSettings::load(&new.0), s);
+        // 元のファイルは消さない
+        assert!(old.0.join(SETTINGS_FILE).exists());
+    }
+
+    #[test]
+    fn migrate_does_not_overwrite_new() {
+        let old = TempDir::new("migrate_old2");
+        let new = TempDir::new("migrate_new2");
+        settings("sk-old-place-1234abcd", "").save(&old.0).unwrap();
+        let current = settings("sk-new-place-5678efgh", "new-model");
+        current.save(&new.0).unwrap();
+
+        assert!(!migrate_settings(&old.0, &new.0));
+        assert_eq!(AdaptionSettings::load(&new.0), current);
+    }
+
+    #[test]
+    fn migrate_does_nothing_without_old() {
+        let old = TempDir::new("migrate_old3");
+        let new = TempDir::new("migrate_new3");
+
+        assert!(!migrate_settings(&old.0, &new.0));
+        assert!(!new.0.join(SETTINGS_FILE).exists());
     }
 
     #[test]
