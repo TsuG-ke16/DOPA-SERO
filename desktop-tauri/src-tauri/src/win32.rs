@@ -1,5 +1,6 @@
 //! Windows Win32 API helpers for active window monitoring, idle detection, and safe frenemy actions.
 
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -233,8 +234,10 @@ pub fn minimize_window(expected_hwnd: isize) -> bool {
 }
 
 pub fn open_url(url: &str) -> bool {
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
     Command::new("cmd")
         .args(["/C", "start", "", url])
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .is_ok()
 }

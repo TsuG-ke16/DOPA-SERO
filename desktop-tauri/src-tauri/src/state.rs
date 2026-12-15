@@ -262,9 +262,9 @@ pub fn classify_window(info: &WindowInfo) -> Classification {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PetState {
-    pub sero_points: f64,
-    pub dopa_points: f64,
-    pub balance: f64,
+    pub sero_points: f64,      // total sero seconds accumulated
+    pub dopa_points: f64,      // total dopa seconds accumulated
+    pub balance: f64,          // kept for backwards compatibility (-100..100 derived from pt diff)
     pub total_xp: f64,
     pub today_sero_sec: f64,
     pub today_dopa_sec: f64,
@@ -299,7 +299,8 @@ impl Default for PetState {
     }
 }
 
-const STAGE_THRESHOLDS: [f64; 5] = [0.0, 30.0, 180.0, 900.0, 3600.0];
+// Evolution thresholds in total points (1 point = 60 seconds of Sero or Dopa activity)
+const STAGE_PT_THRESHOLDS: [u64; 5] = [0, 1, 5, 15, 45];
 
 impl PetState {
     pub fn load(path: &Path) -> Self {
@@ -307,10 +308,10 @@ impl PetState {
             return Self::default();
         };
         let mut st: Self = serde_json::from_str(&raw).unwrap_or_default();
-        st.balance = st.balance.clamp(-100.0, 100.0);
-        st.total_xp = st.total_xp.max(0.0);
         st.sero_points = st.sero_points.max(0.0);
         st.dopa_points = st.dopa_points.max(0.0);
+        st.total_xp = st.sero_points + st.dopa_points;
+        st.sync_balance_from_points();
         let curr = st.get_form().form_id.to_string();
         if !st.unlocked_forms.contains(&curr) {
             st.unlocked_forms.push(curr);
@@ -327,10 +328,54 @@ impl PetState {
         }
     }
 
+    /// 1 point per 60 seconds of Sero activity
+    pub fn sero_pt(&self) -> u64 {
+        (self.sero_points.max(0.0) / 60.0).floor() as u64
+    }
+
+    /// 1 point per 60 seconds of Dopa activity
+    pub fn dopa_pt(&self) -> u64 {
+        (self.dopa_points.max(0.0) / 60.0).floor() as u64
+    }
+
+    /// Seconds toward the next Sero point (0..59)
+    pub fn sero_sec_mod(&self) -> u64 {
+        (self.sero_points.max(0.0) as u64) % 60
+    }
+
+    /// Seconds toward the next Dopa point (0..59)
+    pub fn dopa_sec_mod(&self) -> u64 {
+        (self.dopa_points.max(0.0) as u64) % 60
+    }
+
+    pub fn total_pt(&self) -> u64 {
+        self.sero_pt() + self.dopa_pt()
+    }
+
+    /// Positive = Sero lead, Negative = Dopa lead
+    pub fn point_diff(&self) -> i64 {
+        (self.sero_pt() as i64) - (self.dopa_pt() as i64)
+    }
+
+    pub fn required_diff_for_stage(&self) -> i64 {
+        match self.get_stage() {
+            0 | 1 => 1,
+            2 => 2,
+            3 => 4,
+            _ => 8,
+        }
+    }
+
+    fn sync_balance_from_points(&mut self) {
+        let diff = self.point_diff() as f64;
+        self.balance = (diff * 10.0).clamp(-100.0, 100.0);
+    }
+
     pub fn get_stage(&self) -> usize {
+        let total = self.total_pt();
         let mut s = 0;
-        for (i, th) in STAGE_THRESHOLDS.iter().enumerate() {
-            if self.total_xp >= *th {
+        for (i, th) in STAGE_PT_THRESHOLDS.iter().enumerate() {
+            if total >= *th {
                 s = i;
             }
         }
@@ -342,44 +387,42 @@ impl PetState {
         if st >= 4 {
             return (1.0, "MAX（最終形態）".into());
         }
-        let curr = STAGE_THRESHOLDS[st];
-        let next = STAGE_THRESHOLDS[st + 1];
-        let ratio = ((self.total_xp - curr) / (next - curr).max(1.0)).clamp(0.0, 1.0);
-        let rem = (next - self.total_xp).max(0.0) as u64;
-        let text = if rem >= 60 {
-            format!("次の進化まで 約{}分{:02}秒", rem / 60, rem % 60)
-        } else {
-            format!("次の進化まで {}秒", rem)
-        };
+        let curr = STAGE_PT_THRESHOLDS[st] as f64;
+        let next = STAGE_PT_THRESHOLDS[st + 1] as f64;
+        let total_f = (self.sero_points + self.dopa_points) / 60.0;
+        let ratio = ((total_f - curr) / (next - curr).max(1.0)).clamp(0.0, 1.0);
+        let rem_pt = STAGE_PT_THRESHOLDS[st + 1].saturating_sub(self.total_pt());
+        let text = format!("次の進化まで あと {} pt", rem_pt.max(1));
         (ratio, text)
     }
 
     pub fn get_form(&self) -> &'static FormInfo {
+        let diff = self.point_diff();
         match self.get_stage() {
             0 => find_form("egg"),
             1 => find_form("baby"),
             2 => {
-                if self.balance >= 15.0 {
+                if diff >= 2 {
                     find_form("child_sero")
-                } else if self.balance <= -15.0 {
+                } else if diff <= -2 {
                     find_form("child_dopa")
                 } else {
                     find_form("child_neutral")
                 }
             }
             3 => {
-                if self.balance >= 25.0 {
+                if diff >= 4 {
                     find_form("teen_sero")
-                } else if self.balance <= -25.0 {
+                } else if diff <= -4 {
                     find_form("teen_dopa")
                 } else {
                     find_form("teen_neutral")
                 }
             }
             _ => {
-                if self.balance >= 35.0 {
+                if diff >= 8 {
                     find_form("final_sero")
-                } else if self.balance <= -35.0 {
+                } else if diff <= -8 {
                     find_form("final_dopa")
                 } else {
                     find_form("final_neutral")
@@ -409,30 +452,19 @@ impl PetState {
         match activity {
             "sero" => {
                 self.sero_points += dt;
-                self.total_xp += dt;
                 self.today_sero_sec += dt;
-                self.balance = (self.balance + dt * 0.45).min(100.0);
             }
             "dopa" => {
                 self.dopa_points += dt;
-                self.total_xp += dt;
                 self.today_dopa_sec += dt;
-                self.balance = (self.balance - dt * 0.65).max(-100.0);
             }
             "neutral" => {
-                self.total_xp += dt * 0.35;
                 self.today_neutral_sec += dt;
-                if self.balance.abs() > 1.0 {
-                    let drift = dt * 0.03;
-                    self.balance = if self.balance > 0.0 {
-                        self.balance - drift
-                    } else {
-                        self.balance + drift
-                    };
-                }
             }
             _ => {}
         }
+        self.total_xp = self.sero_points + self.dopa_points;
+        self.sync_balance_from_points();
 
         if (activity == "sero" || activity == "dopa") && !process_name.is_empty() {
             let label = Self::extract_safe_app_label(process_name, reason);
@@ -449,6 +481,23 @@ impl PetState {
         (form, form.form_id != prev)
     }
 
+    pub fn add_debug_points(&mut self, kind: &str, pts: i64) -> &'static FormInfo {
+        let delta_sec = (pts as f64) * 60.0;
+        if kind == "sero" {
+            self.sero_points = (self.sero_points + delta_sec).max(0.0);
+        } else {
+            self.dopa_points = (self.dopa_points + delta_sec).max(0.0);
+        }
+        self.total_xp = self.sero_points + self.dopa_points;
+        self.sync_balance_from_points();
+        let form = self.get_form();
+        let fid = form.form_id.to_string();
+        if !self.unlocked_forms.contains(&fid) {
+            self.unlocked_forms.push(fid);
+        }
+        form
+    }
+
     pub fn get_top_apps(&self, limit: usize) -> Vec<(String, u64)> {
         let mut items: Vec<(String, u64)> = self
             .app_usage_sec
@@ -462,18 +511,23 @@ impl PetState {
 
     pub fn set_form_debug(&mut self, form_id: &str) -> &'static FormInfo {
         let target = find_form(form_id);
-        self.total_xp = match target.stage {
-            0 => 0.0,
-            1 => 45.0,
-            2 => 240.0,
-            3 => 1000.0,
-            _ => 4000.0,
+        let (s_pt, d_pt): (u64, u64) = match (target.stage, target.alignment) {
+            (0, _) => (0, 0),
+            (1, _) => (1, 1),
+            (2, "sero") => (5, 1),
+            (2, "dopa") => (1, 5),
+            (2, _) => (3, 3),
+            (3, "sero") => (14, 4),
+            (3, "dopa") => (4, 14),
+            (3, _) => (8, 8),
+            (_, "sero") => (35, 15),
+            (_, "dopa") => (15, 35),
+            (_, _) => (24, 24),
         };
-        self.balance = match target.alignment {
-            "sero" => if target.stage >= 4 { 60.0 } else if target.stage == 3 { 40.0 } else { 25.0 },
-            "dopa" => if target.stage >= 4 { -60.0 } else if target.stage == 3 { -40.0 } else { -25.0 },
-            _ => 0.0,
-        };
+        self.sero_points = (s_pt as f64) * 60.0;
+        self.dopa_points = (d_pt as f64) * 60.0;
+        self.total_xp = self.sero_points + self.dopa_points;
+        self.sync_balance_from_points();
         let res = self.get_form();
         let fid = res.form_id.to_string();
         if !self.unlocked_forms.contains(&fid) {
