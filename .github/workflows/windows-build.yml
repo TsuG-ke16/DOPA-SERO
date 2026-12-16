@@ -1,0 +1,70 @@
+# Windows用のexe（とインストーラー）を GitHub Actions で自動ビルドするワークフロー
+# 手順は build_release.ps1 と同じ（desktop-tauri で npm の依存を入れて tauri build）
+# できたファイルは Actions の Run 画面の下にある「Artifacts」からダウンロードできる
+name: Windows ビルド
+
+on:
+  # PR を作ったとき・PR に push したとき
+  pull_request:
+  # main に push したとき（マージしたときも含む）
+  push:
+    branches: [main]
+  # Actions 画面から手動でも実行できるようにする
+  workflow_dispatch:
+
+# 同じブランチで新しい push が来たら、古いビルドは止めて時間を節約する
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+# リポジトリの中身を読むだけなので、書き込み権限は持たせない
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    # 万が一止まったときに無駄に時間を使わないための上限
+    timeout-minutes: 60
+
+    steps:
+      - name: リポジトリを取得
+        uses: actions/checkout@v4
+
+      - name: Node.js を用意（npm のキャッシュあり）
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop-tauri/package-lock.json
+
+      - name: Rust を用意
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust のビルド結果をキャッシュ（2回目以降が速くなる）
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-tauri/src-tauri -> target
+
+      - name: npm の依存を入れる
+        working-directory: desktop-tauri
+        # package-lock.json どおりに入れる（build_release.ps1 の npm install と同じ中身になる）
+        run: npm ci
+
+      - name: Tauri でビルド（exe・MSI・NSIS インストーラー）
+        working-directory: desktop-tauri
+        # build_release.ps1 と同じコマンド。APIキーなどの秘密は使わない（キーはアプリの設定タブで入れる）
+        run: npx tauri build
+
+      - name: できたファイルをアップロード
+        uses: actions/upload-artifact@v4
+        with:
+          # 例: DOPA-SERO-windows-abc1234
+          name: DOPA-SERO-windows-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            desktop-tauri/src-tauri/target/release/dopa-sero-tauri.exe
+            desktop-tauri/src-tauri/target/release/bundle/msi/*.msi
+            desktop-tauri/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          # 古い Artifact は 14 日で自動で消える
+          retention-days: 14
