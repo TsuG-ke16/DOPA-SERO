@@ -64,6 +64,8 @@ pub struct DesktopPetCtl {
     grab_requested: AtomicBool,
     /// 「呼び出して」の合図。デバッグタブのボタンで立つ
     summon_requested: AtomicBool,
+    /// 「近くのウィンドウに乗って」の合図。デバッグタブのボタンで立つ
+    jump_requested: AtomicBool,
 }
 
 impl DesktopPetCtl {
@@ -72,6 +74,7 @@ impl DesktopPetCtl {
             enabled: AtomicBool::new(enabled),
             grab_requested: AtomicBool::new(false),
             summon_requested: AtomicBool::new(false),
+            jump_requested: AtomicBool::new(false),
         })
     }
 
@@ -83,6 +86,12 @@ impl DesktopPetCtl {
     pub fn request_summon(&self) {
         self.enabled.store(true, Ordering::SeqCst);
         self.summon_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// ペットをオンにして、いちばん近い乗れるウィンドウへ乗りにいかせる
+    pub fn request_jump(&self) {
+        self.enabled.store(true, Ordering::SeqCst);
+        self.jump_requested.store(true, Ordering::SeqCst);
     }
 }
 
@@ -115,6 +124,10 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
     let mut drag: Option<DragInfo> = None;
     let mut windows_cache: Vec<Win> = Vec::new();
     let mut windows_at = Instant::now() - Duration::from_secs(10);
+    // ログ用：前に出したウィンドウの数（見つけた数, 乗れる数）と、前の足場
+    let mut last_counts = (usize::MAX, usize::MAX);
+    let mut counts_logged_at = Instant::now() - Duration::from_secs(10);
+    let mut last_ground_id: Option<isize> = None;
     // 全画面アプリが前に出ているなら、そのウィンドウのクラス名（ログ用）
     let mut fullscreen: Option<String> = None;
     let mut fullscreen_at = Instant::now() - Duration::from_secs(10);
@@ -244,8 +257,43 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
             floor: work_area_at(cx as i32, cy as i32),
             windows: std::mem::take(&mut windows_cache),
         };
+
+        // ── ログ：見つけたウィンドウの数が変わったら出す（2秒に1回まで）──
+        let counts = (world.windows.len(), (0..world.windows.len()).filter(|&i| p.explain(&world, i) == "乗れる").count());
+        if counts != last_counts && now.duration_since(counts_logged_at) >= Duration::from_secs(2) {
+            eprintln!("[desktop-pet] ウィンドウを {} 個見つけました（いまの画面で乗れるのは {} 個）", counts.0, counts.1);
+            last_counts = counts;
+            counts_logged_at = now;
+        }
+
+        // ── デバッグの「近くのウィンドウに乗せる」ボタン ──
+        if ctl.jump_requested.swap(false, Ordering::SeqCst) {
+            drag = None;
+            log_windows(p, &world, scale);
+            match p.jump_to_nearest(&world, &tuning) {
+                Some(id) => eprintln!("[desktop-pet] → {} に乗りにいきます", describe_window(id)),
+                None => eprintln!("[desktop-pet] → 乗れるウィンドウがありません（最大化していないウィンドウを、画面の下のほうに置いてみてください）"),
+            }
+        }
+
         p.step(dt, &world, &tuning);
         windows_cache = world.windows;
+
+        // ── ログ：ウィンドウに乗った・降りたとき ──
+        let ground_id = match p.ground {
+            Some(Ground::Window { id, .. }) => Some(id),
+            _ => None,
+        };
+        if ground_id != last_ground_id {
+            if let Some(id) = ground_id {
+                eprintln!("[desktop-pet] {} に乗りました", describe_window(id));
+            } else if matches!(p.ground, Some(Ground::Floor)) && last_ground_id.is_some() {
+                eprintln!("[desktop-pet] 床に戻りました");
+            }
+            if ground_id.is_some() || p.ground.is_some() {
+                last_ground_id = ground_id;
+            }
+        }
 
         // ── ウィンドウを動かす（位置が変わったときだけ）──
         let pos = p.pos();
@@ -392,6 +440,38 @@ fn fullscreen_app_at(x: i32, y: i32, my_pid: u32) -> Option<String> {
         let m = info.rcMonitor;
         let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
         covers.then_some(class)
+    }
+}
+
+/// ログ用：ウィンドウのクラス名と、タイトルの先頭
+fn describe_window(id: isize) -> String {
+    let hwnd = HWND(id as *mut c_void);
+    let mut buf = [0u16; 64];
+    let n = unsafe { InternalGetWindowText(hwnd, &mut buf) };
+    let title: String = String::from_utf16_lossy(&buf[..n.max(0) as usize]).chars().take(24).collect();
+    format!("{}「{}」", class_name(hwnd), title)
+}
+
+/// ログ用：ペットの位置・画面の範囲と、見つけたウィンドウを1つずつ（乗れるかどうかの理由つき）
+fn log_windows(p: &Pet, world: &World, scale: f64) {
+    let f = world.floor;
+    eprintln!(
+        "[desktop-pet] ペット ({:.0}, {:.0}) 大きさ {:.0}px / 画面の作業領域 ({}, {})-({}, {}) / 拡大率 {:.0}%",
+        p.x, p.y, p.w, f.left, f.top, f.right, f.bottom, scale * 100.0
+    );
+    eprintln!("[desktop-pet] 見つけたウィンドウ {} 個（手前から順に）:", world.windows.len());
+    for (i, w) in world.windows.iter().enumerate() {
+        let r = w.rect;
+        eprintln!(
+            "[desktop-pet]   {:>2}. {} ({}, {})-({}, {}) → {}",
+            i + 1,
+            describe_window(w.id),
+            r.left,
+            r.top,
+            r.right,
+            r.bottom,
+            p.explain(world, i)
+        );
     }
 }
 

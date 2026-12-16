@@ -737,6 +737,12 @@ fn desktop_pet_summon(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) {
     ctl.request_summon();
 }
 
+/// デバッグタブの「近くのウィンドウに乗せる」ボタン。見つけたウィンドウの一覧をターミナルに出す
+#[tauri::command]
+fn desktop_pet_jump(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) {
+    ctl.request_jump();
+}
+
 /// 設定タブの「保存」ボタンから呼ばれる。
 /// ローカルHTTP API（拡張機能からも届く）ではなく Tauri コマンドにしているのは、
 /// アプリ自身の画面からしかキーを書き換えられないようにするため。
@@ -830,7 +836,8 @@ pub fn run() {
             set_desktop_pet,
             get_desktop_pet,
             desktop_pet_grab,
-            desktop_pet_summon
+            desktop_pet_summon,
+            desktop_pet_jump
         ])
         .on_window_event(|win, event| {
             // ペットは自分で画面の中に収まるように動くので、ここでは押し戻さない

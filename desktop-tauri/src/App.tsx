@@ -732,6 +732,13 @@ export default function App() {
                   >
                     <Globe className="w-3.5 h-3.5 shrink-0" /> ブラウザに呼ぶ (拡張)
                   </button>
+                  <button
+                    onClick={() => invoke("desktop_pet_jump").catch(() => {})}
+                    title="いちばん近い乗れるウィンドウへ乗りにいかせます。見つけたウィンドウの一覧は npm run tauri dev のターミナルに出ます"
+                    className="col-span-2 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-violet-700/80 hover:bg-violet-600 text-xs font-bold cursor-pointer"
+                  >
+                    <PawPrint className="w-3.5 h-3.5 shrink-0" /> 近くのウィンドウに乗せる
+                  </button>
                 </div>
                 <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200 mb-1">
                   <Flame className="w-3.5 h-3.5 text-pink-400" />
