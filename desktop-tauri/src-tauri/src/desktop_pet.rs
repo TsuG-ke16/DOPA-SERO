@@ -62,6 +62,8 @@ pub struct DesktopPetCtl {
     pub enabled: AtomicBool,
     /// 「つかまれた」合図。ペットの画像でマウスを押すと立つ
     grab_requested: AtomicBool,
+    /// 「呼び出して」の合図。デバッグタブのボタンで立つ
+    summon_requested: AtomicBool,
 }
 
 impl DesktopPetCtl {
@@ -69,11 +71,18 @@ impl DesktopPetCtl {
         Arc::new(Self {
             enabled: AtomicBool::new(enabled),
             grab_requested: AtomicBool::new(false),
+            summon_requested: AtomicBool::new(false),
         })
     }
 
     pub fn request_grab(&self) {
         self.grab_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// ペットをオンにして、カーソルがある画面の真ん中に呼び出す
+    pub fn request_summon(&self) {
+        self.enabled.store(true, Ordering::SeqCst);
+        self.summon_requested.store(true, Ordering::SeqCst);
     }
 }
 
@@ -120,6 +129,16 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
 
         // オフのとき・全画面のアプリを見ているときは、隠して待つだけ（CPU をほとんど使わない）
         let now = Instant::now();
+        // デバッグの「呼び出す」ボタン。全画面アプリで隠れている最中でも受け取れるよう、
+        // 隠す判定より先に置き直し、新しい場所で全画面かどうかをすぐ調べ直す
+        if let Some(p) = pet.as_mut() {
+            if ctl.summon_requested.swap(false, Ordering::SeqCst) {
+                drag = None;
+                summon_to_center(p);
+                fullscreen = None;
+                fullscreen_at = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+            }
+        }
         if let Some(p) = pet.as_ref() {
             if now.duration_since(fullscreen_at) >= Duration::from_millis(500) {
                 let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
@@ -180,6 +199,12 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
         });
         p.w = size as f64;
         p.h = size as f64;
+
+        // ── デバッグの「呼び出す」ボタン（ペットをはじめて作ったフレーム用） ──
+        if ctl.summon_requested.swap(false, Ordering::SeqCst) {
+            drag = None;
+            summon_to_center(p);
+        }
 
         // ── つかむ・はなす ──
         if ctl.grab_requested.swap(false, Ordering::SeqCst) {
@@ -311,6 +336,16 @@ fn monitor_info(mon: HMONITOR) -> Option<MONITORINFO> {
         ..Default::default()
     };
     unsafe { GetMonitorInfoW(mon, &mut info).as_bool().then_some(info) }
+}
+
+/// カーソルがある画面（作業領域）の真ん中にペットを置き、そこから落とす
+fn summon_to_center(p: &mut Pet) {
+    let c = cursor_pos();
+    let wa = work_area_at(c.0, c.1);
+    let x = ((wa.left + wa.right) as f64 - p.w) / 2.0;
+    let y = ((wa.top + wa.bottom) as f64 - p.h) / 2.0;
+    p.place(x, y);
+    eprintln!("[desktop-pet] 画面の真ん中に呼び出しました ({x:.0}, {y:.0})");
 }
 
 /// 点 (x, y) の画面で、全画面のアプリ（動画・ゲーム・スライドショー）が前に出ているか。

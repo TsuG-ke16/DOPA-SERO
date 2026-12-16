@@ -210,6 +210,18 @@ impl Pet {
         self.ground = None;
     }
 
+    /// (x, y) に置き直して、そこから落とす（デバッグの「呼び出す」ボタン用）
+    pub fn place(&mut self, x: f64, y: f64) {
+        self.x = x;
+        self.y = y;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.mode = Mode::Fall;
+        self.ground = None;
+        self.drag_prev = (x, y);
+        self.drag_v = (0.0, 0.0);
+    }
+
     /// クリックされたときの小さなジャンプ
     pub fn hop(&mut self, t: &Tuning) {
         if self.mode == Mode::Dragged {
@@ -800,5 +812,20 @@ mod tests {
         run(&mut pet, &world, &t, 600);
         assert_eq!(pet.x, x);
         assert_eq!(pet.mode, Mode::Idle);
+    }
+
+    #[test]
+    fn 呼び出すと真ん中から落ちて床に着地する() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning::default();
+        let mut pet = Pet::new(100.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &t, 120);
+        pet.grab();
+        pet.place(500.0, 300.0);
+        assert_eq!(pet.mode, Mode::Fall);
+        assert!(pet.ground.is_none());
+        run(&mut pet, &world, &t, 120);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+        assert!((pet.y + pet.h - world.floor.bottom as f64).abs() < 1.0);
     }
 }

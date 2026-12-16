@@ -16,6 +16,8 @@ import {
   Leaf,
   Meh,
   Minus,
+  Monitor,
+  PawPrint,
   Pause,
   Play,
   Power,
@@ -710,6 +712,27 @@ export default function App() {
               </div>
 
               <div className="col-span-6 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-1.5">
+                {/* キャラを呼び出す（デスクトップペットの試作用） */}
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200 mb-1">
+                  <PawPrint className="w-3.5 h-3.5 text-sky-300" />
+                  キャラを呼び出す
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 mb-2">
+                  <button
+                    onClick={() => invoke("desktop_pet_summon").catch(() => {})}
+                    title="デスクトップペットをオンにして、カーソルがある画面の真ん中に出します"
+                    className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-sky-700/80 hover:bg-sky-600 text-xs font-bold cursor-pointer"
+                  >
+                    <Monitor className="w-3.5 h-3.5 shrink-0" /> デスクトップに呼ぶ
+                  </button>
+                  <button
+                    onClick={() => runAction("yt_command", { command: "browser_pet" })}
+                    title="Chrome拡張に合図を送り、いま見ているページにキャラを出します"
+                    className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-indigo-700/80 hover:bg-indigo-600 text-xs font-bold cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5 shrink-0" /> ブラウザに呼ぶ (拡張)
+                  </button>
+                </div>
                 <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200 mb-1">
                   <Flame className="w-3.5 h-3.5 text-pink-400" />
                   フレネミーアクション即発動

@@ -414,7 +414,7 @@ impl AppRuntime {
             }
             "yt_command" => {
                 let cmd = data.get("command").and_then(|x| x.as_str()).unwrap_or("");
-                if matches!(cmd, "speed_2x" | "scroll_shorts" | "sero_calm") {
+                if matches!(cmd, "speed_2x" | "scroll_shorts" | "sero_calm" | "browser_pet") {
                     {
                         let mut g = self.inner.lock().unwrap();
                         g.yt_cmd_id += 1;
@@ -423,6 +423,8 @@ impl AppRuntime {
                     let (msg, acc) = match cmd {
                         "speed_2x" => ("⚡ YouTube動画に「勝手に2倍速」指令を送ったぜ！", "#EC4899"),
                         "scroll_shorts" => ("⚡ YouTubeに「Shortsスクロール/おすすめ再生」指令を送ったぜ！", "#EC4899"),
+                        // Chrome拡張が開いているページにキャラを出す（拡張の browser-pet.js が受け取る）
+                        "browser_pet" => ("🌐 ブラウザにおじゃましに行くね！", "#38BDF8"),
                         _ => ("🌿 YouTubeに「0.75倍速＆モノクロ化」指令を送ったよ！", "#10B981"),
                     };
                     self.set_dialogue(msg.into(), Some(acc.into()));
@@ -729,6 +731,12 @@ fn desktop_pet_grab(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) {
     ctl.request_grab();
 }
 
+/// デバッグタブの「デスクトップに呼ぶ」ボタン。ペットをオンにして画面の真ん中に出す
+#[tauri::command]
+fn desktop_pet_summon(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) {
+    ctl.request_summon();
+}
+
 /// 設定タブの「保存」ボタンから呼ばれる。
 /// ローカルHTTP API（拡張機能からも届く）ではなく Tauri コマンドにしているのは、
 /// アプリ自身の画面からしかキーを書き換えられないようにするため。
@@ -821,7 +829,8 @@ pub fn run() {
             save_adaption_settings,
             set_desktop_pet,
             get_desktop_pet,
-            desktop_pet_grab
+            desktop_pet_grab,
+            desktop_pet_summon
         ])
         .on_window_event(|win, event| {
             // ペットは自分で画面の中に収まるように動くので、ここでは押し戻さない

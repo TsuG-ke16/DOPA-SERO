@@ -15,9 +15,14 @@ export function TaskbarBar() {
   const [petOn, setPetOn] = useState(true);
 
   useEffect(() => {
-    invoke<boolean>("get_desktop_pet")
-      .then(setPetOn)
-      .catch(() => {});
+    // Debugタブの「デスクトップに呼ぶ」でもオンになるので、ときどき読み直して肉球ボタンと合わせる
+    const read = () =>
+      invoke<boolean>("get_desktop_pet")
+        .then(setPetOn)
+        .catch(() => {});
+    read();
+    const id = setInterval(read, 2000);
+    return () => clearInterval(id);
   }, []);
 
   useEffect(() => {
