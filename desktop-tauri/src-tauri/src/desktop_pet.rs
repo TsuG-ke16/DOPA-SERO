@@ -3,9 +3,10 @@
 //!
 //! しくみ：
 //! - キャラと同じ大きさの、透明・枠なし・最前面の小さなウィンドウ（ラベル "pet"）を1枚用意する。
-//!   画面全体をおおう大きなウィンドウにしないので、ほとんどの場所のクリックは下のアプリに届く。
-//!   ただし透明な部分でもウィンドウはクリックを受け取ってしまうので、
-//!   カーソルがキャラの絵の外にあるときは「クリックを下に通す」設定に切り替える。
+//!   画面全体をおおう大きなウィンドウにしないので、キャラのまわり以外のクリックは下のアプリに届く。
+//!   （Tauri の set_ignore_cursor_events でクリックを下に通す方法は使わない。
+//!   Windows ではウィンドウが WS_EX_LAYERED になり、透明ウィンドウごと描かれなくなって
+//!   キャラが消えてしまうため）
 //! - このファイルのループが約30回/秒、
 //!   ① Windows API でほかのウィンドウの位置を読む
 //!   ② pet_sim.rs で「次にどこへ動くか」を計算する
@@ -36,8 +37,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, 
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
     GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic,
-    IsWindowVisible, ShowWindow, GWL_EXSTYLE, SM_SWAPBUTTON, SW_SHOWNOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    IsWindowVisible, ShowWindow, GWL_EXSTYLE, GWL_STYLE, SM_SWAPBUTTON, SW_SHOWNOACTIVATE, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use crate::pet_sim::{Ground, Pet, Rect, Tuning, Win, World};
@@ -53,10 +54,7 @@ const MIN_WIN_H: i32 = 60;
 /// ウィンドウ一覧を読み直す間隔（床で歩いているだけのとき）。
 /// 落下中・ドラッグ中・ウィンドウの上にいる間は毎フレーム読み直す
 const WINDOWS_REFRESH: Duration = Duration::from_millis(250);
-/// キャラの絵がウィンドウの中で占める横の範囲（画像は左右に透明な余白がある）。
-/// この範囲の外ではクリックを下のアプリに通す
-const HIT_LEFT: f64 = 0.15;
-const HIT_RIGHT: f64 = 0.85;
+
 
 /// React 側やミニバーから操作するためのスイッチ。Tauri の State として登録する
 pub struct DesktopPetCtl {
@@ -108,10 +106,10 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
     let mut drag: Option<DragInfo> = None;
     let mut windows_cache: Vec<Win> = Vec::new();
     let mut windows_at = Instant::now() - Duration::from_secs(10);
-    let mut fullscreen = false;
+    // 全画面アプリが前に出ているなら、そのウィンドウのクラス名（ログ用）
+    let mut fullscreen: Option<String> = None;
     let mut fullscreen_at = Instant::now() - Duration::from_secs(10);
-    // いま「クリックを下に通す」設定になっているか（None = まだ一度も設定していない）
-    let mut passthrough: Option<bool> = None;
+    let mut was_enabled = true;
 
     loop {
         thread::sleep(FRAME);
@@ -125,11 +123,24 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
         if let Some(p) = pet.as_ref() {
             if now.duration_since(fullscreen_at) >= Duration::from_millis(500) {
                 let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
-                fullscreen = fullscreen_app_at(cx as i32, cy as i32, my_pid);
+                let fs = fullscreen_app_at(cx as i32, cy as i32, my_pid);
+                // 切り替わったときだけターミナルに出す（npm run tauri dev のときに見える）
+                if fs != fullscreen {
+                    match &fs {
+                        Some(class) => eprintln!("[desktop-pet] 全画面アプリ（{class}）が前にあるので隠します"),
+                        None => eprintln!("[desktop-pet] 全画面アプリがなくなったので出します"),
+                    }
+                }
+                fullscreen = fs;
                 fullscreen_at = now;
             }
         }
-        if !ctl.enabled.load(Ordering::SeqCst) || (fullscreen && drag.is_none()) {
+        let enabled = ctl.enabled.load(Ordering::SeqCst);
+        if enabled != was_enabled {
+            eprintln!("[desktop-pet] {}", if enabled { "オンにしました" } else { "オフにしました" });
+            was_enabled = enabled;
+        }
+        if !enabled || (fullscreen.is_some() && drag.is_none()) {
             if shown {
                 let _ = win.hide();
                 shown = false;
@@ -220,17 +231,6 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
         if !shown {
             show_without_focus(&win);
             shown = true;
-            passthrough = None; // 表示し直したら設定もし直す
-        }
-
-        // ── カーソルがキャラの絵の上にあるときだけクリックを受け取る ──
-        let c = cursor_pos();
-        let (px, py) = (c.0 as f64 - p.x, c.1 as f64 - p.y);
-        let over = px >= p.w * HIT_LEFT && px < p.w * HIT_RIGHT && py >= 0.0 && py < p.h;
-        let want = !over && drag.is_none();
-        if passthrough != Some(want) {
-            let _ = win.set_ignore_cursor_events(want);
-            passthrough = Some(want);
         }
 
         // ── 見た目が変わったとき（と、念のため2秒に1回）React に知らせる ──
@@ -314,36 +314,49 @@ fn monitor_info(mon: HMONITOR) -> Option<MONITORINFO> {
 }
 
 /// 点 (x, y) の画面で、全画面のアプリ（動画・ゲーム・スライドショー）が前に出ているか。
-/// 最大化したウィンドウはタスクバーの分だけ小さいので、ここでは「全画面」に入らない
-fn fullscreen_app_at(x: i32, y: i32, my_pid: u32) -> bool {
+/// 出ていれば、そのウィンドウのクラス名を返す（ログに出して、まちがって隠れたときに原因を探すため）。
+/// 最大化したウィンドウはタスクバーの分だけ小さく、タイトルバーもあるので「全画面」に入らない
+fn fullscreen_app_at(x: i32, y: i32, my_pid: u32) -> Option<String> {
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return false;
+            return None;
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
         if pid == my_pid {
-            return false;
+            return None;
         }
-        // デスクトップそのもの（壁紙）は画面いっぱいだが、全画面アプリではない
+        // デスクトップそのもの（壁紙）・タスクバー・スタートメニューや検索は画面いっぱいでも全画面アプリではない
         let class = class_name(fg);
-        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
-            return false;
+        if matches!(
+            class.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Windows.UI.Core.CoreWindow"
+                | "XamlExplorerHostIslandWindow"
+        ) {
+            return None;
+        }
+        // タイトルバーがあるウィンドウは全画面ではない（全画面の動画やゲームはタイトルバーを消す）
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 == WS_CAPTION.0 {
+            return None;
         }
         let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
         if mon != MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) {
-            return false; // 別のモニターの話
+            return None; // 別のモニターの話
         }
-        let Some(info) = monitor_info(mon) else {
-            return false;
-        };
+        let info = monitor_info(mon)?;
         let mut r = RECT::default();
         if GetWindowRect(fg, &mut r).is_err() {
-            return false;
+            return None;
         }
         let m = info.rcMonitor;
-        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+        let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+        covers.then_some(class)
     }
 }
 
