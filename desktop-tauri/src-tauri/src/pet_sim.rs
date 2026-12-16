@@ -1,0 +1,804 @@
+//! デスクトップペットの「動き」だけを計算するモジュール。
+//!
+//! ここには Windows API も Tauri も出てこない（純粋な計算だけ）。
+//! そのおかげで Linux / Mac でも `cargo test` で動きのテストができる。
+//! 実際に画面のウィンドウを読んだり、ペットのウィンドウを動かしたりするのは
+//! desktop_pet.rs の担当。
+//!
+//! 座標はすべて「物理ピクセル」。画面の左上が (0, 0) で、右へ x、下へ y が増える。
+//! ペットの位置 (x, y) はキャラ画像の左上の角。足元は y + h。
+
+/// 長方形（ウィンドウや作業領域）。right / bottom はその1つ外側の座標。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.left as f64 && x < self.right as f64 && y >= self.top as f64 && y < self.bottom as f64
+    }
+}
+
+/// 乗れる候補のウィンドウ1枚分。id は Windows の HWND（ウィンドウを見分ける番号）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Win {
+    pub id: isize,
+    pub rect: Rect,
+}
+
+/// 1フレーム分の「世界」の様子。
+pub struct World {
+    /// 床にする範囲。タスクバーを除いた画面（作業領域）。下端が床になる
+    pub floor: Rect,
+    /// ほかのアプリのウィンドウ。**手前（最前面）にあるものから順に**並べる。
+    /// 「タイトルバーがほかのウィンドウに隠れていないか」を調べるのに順番を使う
+    pub windows: Vec<Win>,
+}
+
+impl World {
+    fn find(&self, id: isize) -> Option<(usize, &Win)> {
+        self.windows.iter().enumerate().find(|(_, w)| w.id == id)
+    }
+
+    /// windows[idx] の上のふち（タイトルバーの上端）が、横位置 x で見えているか。
+    /// 自分より手前のウィンドウがその点をおおっていたら「隠れている」= 乗れない。
+    pub fn top_visible_at(&self, idx: usize, x: f64) -> bool {
+        let w = &self.windows[idx];
+        let probe_y = w.rect.top as f64 + 2.0; // ふちのすぐ内側の点で調べる
+        !self.windows[..idx].iter().any(|o| o.rect.contains(x, probe_y))
+    }
+}
+
+/// 動きの調整値。速さは「論理ピクセル毎秒」で書き、scale（画面の拡大率）を掛けて使う。
+#[derive(Debug, Clone, Copy)]
+pub struct Tuning {
+    /// 画面の拡大率（125% なら 1.25）
+    pub scale: f64,
+    /// 歩く速さの倍率。ドパ寄りは速く、セロ寄りはゆっくり
+    pub speed_mult: f64,
+    /// false のとき（たまご・一時停止中）は歩かず、その場でじっとする
+    pub can_move: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { scale: 1.0, speed_mult: 1.0, can_move: true }
+    }
+}
+
+const WALK_SPEED: f64 = 60.0; // 論理px/秒
+const GRAVITY: f64 = 2200.0; // 論理px/秒^2
+const MAX_FALL_SPEED: f64 = 1800.0;
+const MAX_JUMP_HEIGHT: f64 = 520.0; // これより高いウィンドウには跳ばない
+const MAX_JUMP_REACH: f64 = 700.0; // 横にこれより遠いウィンドウには跳ばない
+const JUMP_CLEARANCE: f64 = 40.0; // 着地するふちより、これだけ高く跳び上がる
+/// 乗っているウィンドウがこれより速く動いたら、しがみつけずに振り落とされる（論理px/秒）
+const SHAKE_OFF_SPEED: f64 = 1500.0;
+/// 1フレームを細かく分けて計算するときの、1回分の最大の秒数。
+/// フレームの間隔がばらついても、ジャンプの届き方が変わらないようにするため
+const SUB_STEP: f64 = 1.0 / 120.0;
+
+/// 今している動き。フロントエンド（DesktopPet.tsx）はこれを見て見た目を変える。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Walk,
+    Idle,
+    /// ウィンドウのふちに腰かけている
+    Sit,
+    /// 落ちている・跳んでいる途中（上向きの速度でもこれ）
+    Fall,
+    /// ユーザーにつかまれている
+    Dragged,
+}
+
+impl Mode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Mode::Walk => "walk",
+            Mode::Idle => "idle",
+            Mode::Sit => "sit",
+            Mode::Fall => "fall",
+            Mode::Dragged => "dragged",
+        }
+    }
+}
+
+/// どこに立っているか
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ground {
+    Floor,
+    /// ウィンドウの上。前のフレームでのそのウィンドウの (left, top) も覚えておき、
+    /// ウィンドウが動いた分だけペットも一緒に動かす
+    Window { id: isize, last_left: i32, last_top: i32 },
+}
+
+/// ペット本体の状態
+#[derive(Debug, Clone)]
+pub struct Pet {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub vx: f64,
+    pub vy: f64,
+    /// 向き。1 = 右、-1 = 左
+    pub facing: i32,
+    pub mode: Mode,
+    /// None なら空中
+    pub ground: Option<Ground>,
+    /// 今の動き（歩く・休む・座る）を続ける残り秒数
+    timer: f64,
+    /// つかまれている間の、直前のフレームの位置（投げたときの速さを出すため）
+    drag_prev: (f64, f64),
+    /// 投げる速さ（つかまれている間に毎フレーム更新）
+    drag_v: (f64, f64),
+    rng: XorShift,
+}
+
+impl Pet {
+    pub fn new(x: f64, y: f64, w: f64, h: f64, seed: u64) -> Self {
+        Self {
+            x,
+            y,
+            w,
+            h,
+            vx: 0.0,
+            vy: 0.0,
+            facing: 1,
+            mode: Mode::Fall,
+            ground: None,
+            timer: 0.0,
+            drag_prev: (x, y),
+            drag_v: (0.0, 0.0),
+            rng: XorShift::new(seed),
+        }
+    }
+
+    fn center_x(&self) -> f64 {
+        self.x + self.w / 2.0
+    }
+
+    fn feet(&self) -> f64 {
+        self.y + self.h
+    }
+
+    /// 画面に置く位置（整数に丸める）
+    pub fn pos(&self) -> (i32, i32) {
+        (self.x.round() as i32, self.y.round() as i32)
+    }
+
+    // ───────── つかむ・はなす ─────────
+
+    /// マウスでつかまれた
+    pub fn grab(&mut self) {
+        self.mode = Mode::Dragged;
+        self.ground = None;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.drag_prev = (self.x, self.y);
+        self.drag_v = (0.0, 0.0);
+    }
+
+    /// つかまれたまま (x, y) に動かされた。dt はそのフレームの秒数
+    pub fn drag_to(&mut self, x: f64, y: f64, dt: f64) {
+        if dt > 0.0 {
+            let vx = (x - self.drag_prev.0) / dt;
+            let vy = (y - self.drag_prev.1) / dt;
+            // 少しなめらかにする（1フレームだけの急な動きで飛んでいかないように）
+            self.drag_v = (self.drag_v.0 * 0.5 + vx * 0.5, self.drag_v.1 * 0.5 + vy * 0.5);
+        }
+        if x > self.x + 0.5 {
+            self.facing = 1;
+        } else if x < self.x - 0.5 {
+            self.facing = -1;
+        }
+        self.drag_prev = (x, y);
+        self.x = x;
+        self.y = y;
+    }
+
+    /// はなされた。動かしていた勢いのまま投げられて落ちる
+    pub fn release(&mut self, t: &Tuning) {
+        let cap = 1400.0 * t.scale;
+        self.vx = self.drag_v.0.clamp(-cap, cap);
+        self.vy = self.drag_v.1.clamp(-cap, cap);
+        self.mode = Mode::Fall;
+        self.ground = None;
+    }
+
+    /// クリックされたときの小さなジャンプ
+    pub fn hop(&mut self, t: &Tuning) {
+        if self.mode == Mode::Dragged {
+            return;
+        }
+        self.vy = -420.0 * t.scale;
+        self.vx = 0.0;
+        self.mode = Mode::Fall;
+        self.ground = None;
+    }
+
+    // ───────── 1フレーム進める ─────────
+
+    /// dt 秒ぶん時間を進める。デスクトップ側のループから毎フレーム呼ばれる
+    pub fn step(&mut self, dt: f64, world: &World, t: &Tuning) {
+        let dt = dt.clamp(0.0, 0.1); // 処理が止まっていても一気にワープしないように
+        if self.mode == Mode::Dragged {
+            return; // 位置は drag_to で決まる
+        }
+        // ① 足場（床・ウィンドウ）が動いた・消えた・縮んだのに合わせる。フレームに1回だけ
+        if self.mode != Mode::Fall {
+            self.follow_ground(dt, world, t);
+        }
+        // ② 動きは細かい時間に分けて計算する（重力の計算がフレーム間隔に左右されないように）
+        let n = (dt / SUB_STEP).ceil().max(1.0) as usize;
+        let sub = dt / n as f64;
+        for _ in 0..n {
+            match self.mode {
+                Mode::Dragged => {}
+                Mode::Fall => self.step_fall(sub, world, t),
+                _ => self.step_grounded(sub, world, t),
+            }
+        }
+        self.keep_inside(world);
+    }
+
+    /// 地面にいるとき、足場の変化についていく
+    fn follow_ground(&mut self, dt: f64, world: &World, t: &Tuning) {
+        match self.ground {
+            Some(Ground::Floor) => {
+                // 床の高さが変わった（タスクバーの自動非表示・解像度の変更など）
+                let floor_y = world.floor.bottom as f64;
+                if self.feet() < floor_y - 1.0 {
+                    self.start_fall(); // 床が下がった → 落ちて着地し直す
+                } else {
+                    self.y = floor_y - self.h;
+                }
+            }
+            Some(Ground::Window { id, last_left, last_top }) => {
+                let Some((idx, w)) = world.find(id) else {
+                    return self.start_fall(); // 閉じた・最小化された
+                };
+                let dx = (w.rect.left - last_left) as f64;
+                let dy = (w.rect.top - last_top) as f64;
+                let speed = (dx * dx + dy * dy).sqrt() / dt.max(0.016);
+                if speed > SHAKE_OFF_SPEED * t.scale {
+                    // 勢いよく動かされた → 振り落とされる
+                    self.start_fall();
+                    self.vx = (dx / dt.max(0.016)).clamp(-900.0 * t.scale, 900.0 * t.scale) * 0.5;
+                    self.vy = -300.0 * t.scale;
+                    return;
+                }
+                self.x += dx;
+                self.y = w.rect.top as f64 - self.h;
+                self.ground = Some(Ground::Window { id, last_left: w.rect.left, last_top: w.rect.top });
+                let cx = self.center_x();
+                // ウィンドウが縮んで足元がなくなった・ほかのウィンドウが上にかぶさった
+                if !self.can_stand_on(world, idx, cx) {
+                    self.start_fall();
+                }
+            }
+            None => self.start_fall(),
+        }
+    }
+
+    /// 空中：重力で落ちて、床かウィンドウのふちに着地する
+    fn step_fall(&mut self, dt: f64, world: &World, t: &Tuning) {
+        let prev_feet = self.feet();
+        self.vy = (self.vy + GRAVITY * t.scale * dt).min(MAX_FALL_SPEED * t.scale);
+        self.x += self.vx * dt;
+        self.y += self.vy * dt;
+
+        // 左右の壁（作業領域のはし）に当たったら跳ね返る
+        let min_x = world.floor.left as f64;
+        let max_x = world.floor.right as f64 - self.w;
+        if self.x < min_x {
+            self.x = min_x;
+            self.vx = -self.vx * 0.5;
+        } else if self.x > max_x {
+            self.x = max_x;
+            self.vx = -self.vx * 0.5;
+        }
+
+        // 下向きに動いているときだけ着地を調べる（跳び上がる途中はすり抜ける）
+        if self.vy > 0.0 {
+            let new_feet = self.feet();
+            let cx = self.center_x();
+            // 手前のウィンドウから順に、ふちを足が通り過ぎたかを見る
+            for (i, w) in world.windows.iter().enumerate() {
+                let top = w.rect.top as f64;
+                let crossed = prev_feet <= top && new_feet >= top;
+                let on_x = cx >= w.rect.left as f64 && cx < w.rect.right as f64;
+                if crossed && on_x && self.can_stand_on(world, i, cx) {
+                    self.land_on_window(w, t);
+                    return;
+                }
+            }
+        }
+
+        // 床（タスクバーの上）
+        let floor_y = world.floor.bottom as f64;
+        if self.feet() >= floor_y {
+            self.y = floor_y - self.h;
+            self.vx = 0.0;
+            self.vy = 0.0;
+            self.ground = Some(Ground::Floor);
+            self.start_idle(0.6);
+        }
+    }
+
+    /// windows[i] のふちの、横位置 cx に立てるか
+    fn can_stand_on(&self, world: &World, i: usize, cx: f64) -> bool {
+        let w = &world.windows[i];
+        if cx < w.rect.left as f64 || cx >= w.rect.right as f64 {
+            return false; // ふちの外
+        }
+        // ふちの上に立つとペットの頭が画面の上にはみ出す（最大化ウィンドウなど）なら乗らない
+        let head = w.rect.top as f64 - self.h;
+        head >= world.floor.top as f64 && world.top_visible_at(i, cx)
+    }
+
+    fn land_on_window(&mut self, w: &Win, t: &Tuning) {
+        self.y = w.rect.top as f64 - self.h;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.ground = Some(Ground::Window { id: w.id, last_left: w.rect.left, last_top: w.rect.top });
+        if t.can_move {
+            // 着地したら、まず少し腰かける
+            self.mode = Mode::Sit;
+            self.timer = self.rng.range(1.5, 3.5);
+        } else {
+            self.start_idle(1.0);
+        }
+    }
+
+    /// 地面（床かウィンドウの上）にいるとき。足場の変化は follow_ground が先に済ませている
+    fn step_grounded(&mut self, dt: f64, world: &World, t: &Tuning) {
+        if !t.can_move {
+            self.mode = if matches!(self.ground, Some(Ground::Window { .. })) { Mode::Sit } else { Mode::Idle };
+            return;
+        }
+
+        // 今の動きを続ける
+        self.timer -= dt;
+        if self.mode == Mode::Walk {
+            self.x += self.facing as f64 * WALK_SPEED * t.speed_mult * t.scale * dt;
+            self.check_edges(world, t);
+            if self.mode == Mode::Fall {
+                return;
+            }
+        }
+
+        // 時間が来たら次の動きを決める
+        if self.timer <= 0.0 {
+            self.choose_next(world, t);
+        }
+    }
+
+    /// 歩いていて、足場のはしに来たときの処理
+    fn check_edges(&mut self, world: &World, t: &Tuning) {
+        match self.ground {
+            Some(Ground::Floor) => {
+                let min_x = world.floor.left as f64;
+                let max_x = world.floor.right as f64 - self.w;
+                if self.x <= min_x {
+                    self.x = min_x;
+                    self.facing = 1;
+                } else if self.x >= max_x {
+                    self.x = max_x;
+                    self.facing = -1;
+                }
+            }
+            Some(Ground::Window { id, .. }) => {
+                let Some((_, w)) = world.find(id) else { return };
+                let cx = self.center_x();
+                let off_left = cx < w.rect.left as f64;
+                let off_right = cx >= w.rect.right as f64;
+                if off_left || off_right {
+                    if self.rng.chance(0.5) {
+                        // 引き返す
+                        self.facing = if off_left { 1 } else { -1 };
+                        self.x = if off_left {
+                            w.rect.left as f64 - self.w / 2.0
+                        } else {
+                            w.rect.right as f64 - 1.0 - self.w / 2.0
+                        };
+                    } else {
+                        // そのまま歩いて落ちる
+                        self.start_fall();
+                        self.vx = self.facing as f64 * 80.0 * t.scale;
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// 次に何をするかをランダムに決める
+    fn choose_next(&mut self, world: &World, t: &Tuning) {
+        let on_window = matches!(self.ground, Some(Ground::Window { .. }));
+        let r = self.rng.next_f64();
+        if r < 0.15 && self.try_jump(world, t) {
+            return;
+        }
+        if on_window && r < 0.35 {
+            self.mode = Mode::Sit;
+            self.timer = self.rng.range(3.0, 8.0);
+        } else if r < 0.55 {
+            let secs = self.rng.range(1.5, 4.0);
+            self.start_idle(secs);
+        } else {
+            self.mode = Mode::Walk;
+            self.facing = if self.rng.chance(0.5) { 1 } else { -1 };
+            self.timer = self.rng.range(2.0, 6.0);
+        }
+    }
+
+    /// 近くの、自分より高いところにあるウィンドウのふちへ跳ぶ。跳べたら true
+    fn try_jump(&mut self, world: &World, t: &Tuning) -> bool {
+        let feet = self.feet();
+        let cx = self.center_x();
+        let current = match self.ground {
+            Some(Ground::Window { id, .. }) => Some(id),
+            _ => None,
+        };
+        // 跳べる候補を集める：(ウィンドウの番号, 着地する横位置)
+        let mut targets: Vec<(usize, f64)> = Vec::new();
+        for (i, w) in world.windows.iter().enumerate() {
+            if Some(w.id) == current {
+                continue;
+            }
+            let rise = feet - w.rect.top as f64;
+            if rise <= 10.0 * t.scale || rise > MAX_JUMP_HEIGHT * t.scale {
+                continue; // 低すぎる（下にある）・高すぎる
+            }
+            let left = w.rect.left as f64 + self.w;
+            let right = w.rect.right as f64 - self.w;
+            if right <= left {
+                continue; // 狭すぎる
+            }
+            let tx = self.rng.range(left, right);
+            if (tx - cx).abs() > MAX_JUMP_REACH * t.scale {
+                continue;
+            }
+            // 今いる画面（モニター）の外へは跳ばない。壁にぶつかって落ちるだけなので
+            let half = self.w / 2.0;
+            if tx - half < world.floor.left as f64 || tx + half > world.floor.right as f64 {
+                continue;
+            }
+            if self.can_stand_on(world, i, tx) {
+                targets.push((i, tx));
+            }
+        }
+        if targets.is_empty() {
+            return false;
+        }
+        let pick = (self.rng.next_f64() * targets.len() as f64) as usize;
+        let (i, tx) = targets[pick.min(targets.len() - 1)];
+        let top = world.windows[i].rect.top as f64;
+
+        // 放物線の計算：ふちより JUMP_CLEARANCE だけ高く上がり、ふちまで落ちてくる
+        let g = GRAVITY * t.scale;
+        let up = feet - top + JUMP_CLEARANCE * t.scale; // 上がる高さ
+        let vy0 = -(2.0 * g * up).sqrt(); // その高さまで上がる初速
+        let t_up = -vy0 / g; // 一番上までの時間
+        let t_down = (2.0 * JUMP_CLEARANCE * t.scale / g).sqrt(); // ふちまで落ちる時間
+        self.vx = (tx - cx) / (t_up + t_down);
+        self.vy = vy0;
+        self.facing = if self.vx >= 0.0 { 1 } else { -1 };
+        self.mode = Mode::Fall;
+        self.ground = None;
+        true
+    }
+
+    fn start_idle(&mut self, secs: f64) {
+        self.mode = Mode::Idle;
+        self.timer = secs;
+    }
+
+    fn start_fall(&mut self) {
+        self.mode = Mode::Fall;
+        self.ground = None;
+        self.vy = self.vy.max(0.0);
+    }
+
+    /// 画面（作業領域）の外に出ないようにする
+    fn keep_inside(&mut self, world: &World) {
+        if self.mode == Mode::Dragged {
+            return; // つかんでいる間はユーザーの自由
+        }
+        let min_x = world.floor.left as f64;
+        let max_x = (world.floor.right as f64 - self.w).max(min_x);
+        self.x = self.x.clamp(min_x, max_x);
+        let max_y = world.floor.bottom as f64 - self.h;
+        if self.y > max_y {
+            self.y = max_y;
+        }
+    }
+}
+
+/// 小さな乱数（外部クレートなしで、テストで同じ結果を再現できるように）
+#[derive(Debug, Clone)]
+struct XorShift(u64);
+
+impl XorShift {
+    fn new(seed: u64) -> Self {
+        Self(seed.max(1))
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    /// 0.0 以上 1.0 未満
+    fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * self.next_f64()
+    }
+    fn chance(&mut self, p: f64) -> bool {
+        self.next_f64() < p
+    }
+}
+
+// ───────── テスト（cargo test で動く。Windows でなくても OK） ─────────
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f64 = 1.0 / 30.0;
+
+    fn floor() -> Rect {
+        // 1920x1080 の画面で、下 40px がタスクバー
+        Rect { left: 0, top: 0, right: 1920, bottom: 1040 }
+    }
+
+    fn win(id: isize, left: i32, top: i32, right: i32, bottom: i32) -> Win {
+        Win { id, rect: Rect { left, top, right, bottom } }
+    }
+
+    fn run(pet: &mut Pet, world: &World, t: &Tuning, frames: usize) {
+        for _ in 0..frames {
+            pet.step(DT, world, t);
+        }
+    }
+
+    #[test]
+    fn 空中から落ちると床に着地する() {
+        let world = World { floor: floor(), windows: vec![] };
+        let mut pet = Pet::new(100.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &Tuning::default(), 120);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+        assert_eq!(pet.y + pet.h, 1040.0);
+    }
+
+    #[test]
+    fn 下にあるウィンドウのタイトルバーに着地する() {
+        let world = World { floor: floor(), windows: vec![win(7, 0, 500, 800, 900)] };
+        let mut pet = Pet::new(200.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &Tuning::default(), 120);
+        assert!(matches!(pet.ground, Some(Ground::Window { id: 7, .. })));
+        assert_eq!(pet.y + pet.h, 500.0);
+    }
+
+    #[test]
+    fn ほかのウィンドウに隠れたふちには着地しない() {
+        // 手前のウィンドウ(1)が、奥のウィンドウ(2)のふちの一部をおおっている。
+        // (1)の上端は画面の一番上なので(1)には乗れない
+        let world = World {
+            floor: floor(),
+            windows: vec![win(1, 100, 30, 400, 800), win(2, 0, 500, 1000, 900)],
+        };
+        // (1)におおわれている場所の真上から落とす → (2)には乗らず床まで落ちる
+        let mut pet = Pet::new(200.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &Tuning::default(), 120);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+        // おおわれていない場所から落とす → (2)に乗る
+        let mut pet = Pet::new(600.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &Tuning::default(), 120);
+        assert!(matches!(pet.ground, Some(Ground::Window { id: 2, .. })));
+    }
+
+    #[test]
+    fn 最大化ウィンドウのように上端が画面の一番上なら乗らない() {
+        let world = World { floor: floor(), windows: vec![win(3, 0, 0, 1920, 1040)] };
+        let mut pet = Pet::new(200.0, -80.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &Tuning::default(), 120);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+    }
+
+    #[test]
+    fn ウィンドウが少し動いたら一緒に動く() {
+        let t = Tuning { can_move: false, ..Tuning::default() }; // 歩かないようにして位置だけ見る
+        let mut world = World { floor: floor(), windows: vec![win(7, 0, 500, 800, 900)] };
+        let mut pet = Pet::new(200.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &t, 120);
+        let before = pet.x;
+        world.windows[0] = win(7, 30, 520, 830, 920); // 右に30・下に20動いた
+        pet.step(DT, &world, &t);
+        assert_eq!(pet.x, before + 30.0);
+        assert_eq!(pet.y + pet.h, 520.0);
+        assert!(matches!(pet.ground, Some(Ground::Window { id: 7, .. })));
+    }
+
+    #[test]
+    fn ウィンドウをゆっくり引きずっても落ちない() {
+        let t = Tuning { can_move: false, ..Tuning::default() };
+        let mut world = World { floor: floor(), windows: vec![win(7, 0, 500, 800, 900)] };
+        let mut pet = Pet::new(200.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &t, 120);
+        // 1000px/秒で右へ。フレームの間隔はわざとばらつかせる（Windows のタイマーは粗い）
+        let mut left = 0.0;
+        for i in 0..20 {
+            let dt = if i % 3 == 0 { 0.1 } else { 0.033 };
+            left += 1000.0 * dt;
+            world.windows[0] = win(7, left as i32, 500, left as i32 + 800, 900);
+            pet.step(dt, &world, &t);
+            assert!(matches!(pet.ground, Some(Ground::Window { id: 7, .. })), "frame {i}");
+        }
+    }
+
+    #[test]
+    fn ウィンドウの右端が縮んで足元がなくなったら落ちる() {
+        let t = Tuning { can_move: false, ..Tuning::default() };
+        let mut world = World { floor: floor(), windows: vec![win(7, 0, 500, 800, 900)] };
+        let mut pet = Pet::new(600.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &t, 120);
+        assert!(matches!(pet.ground, Some(Ground::Window { id: 7, .. })));
+        world.windows[0] = win(7, 0, 500, 300, 900);
+        run(&mut pet, &world, &t, 120);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+    }
+
+    #[test]
+    fn 床が下がったら落ちて着地し直す() {
+        let t = Tuning { can_move: false, ..Tuning::default() };
+        let mut world = World { floor: floor(), windows: vec![] };
+        let mut pet = Pet::new(200.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &t, 120);
+        world.floor.bottom = 1080; // タスクバーが隠れた
+        run(&mut pet, &world, &t, 60);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+        assert_eq!(pet.y + pet.h, 1080.0);
+    }
+
+    #[test]
+    fn フレームの間隔がばらついてもジャンプは届く() {
+        // 高さ500上のウィンドウ。間隔 0.016〜0.1 秒のどれでも、跳んだら乗れること
+        let world = World { floor: floor(), windows: vec![win(9, 100, 540, 1500, 1040)] };
+        let t = Tuning::default();
+        for &dt in &[0.016, 0.033, 0.047, 0.0625, 0.1] {
+            let mut jumps = 0;
+            let mut landed = 0;
+            for seed in 1..200 {
+                let mut pet = Pet::new(600.0, 968.0, 72.0, 72.0, seed);
+                pet.ground = Some(Ground::Floor);
+                pet.mode = Mode::Idle;
+                if !pet.try_jump(&world, &t) {
+                    continue;
+                }
+                jumps += 1;
+                for _ in 0..200 {
+                    pet.step(dt, &world, &t);
+                    if pet.ground.is_some() {
+                        break;
+                    }
+                }
+                if matches!(pet.ground, Some(Ground::Window { id: 9, .. })) {
+                    landed += 1;
+                }
+            }
+            assert!(jumps > 0);
+            assert_eq!(landed, jumps, "dt={dt}");
+        }
+    }
+
+    #[test]
+    fn ほかのモニターのウィンドウには跳ばない() {
+        // 今の画面は 0〜1920。ウィンドウは左のモニター（マイナス座標）にある
+        let world = World { floor: floor(), windows: vec![win(9, -1500, 800, -100, 1040)] };
+        let t = Tuning::default();
+        for seed in 1..100 {
+            let mut pet = Pet::new(10.0, 968.0, 72.0, 72.0, seed);
+            pet.ground = Some(Ground::Floor);
+            pet.mode = Mode::Idle;
+            assert!(!pet.try_jump(&world, &t));
+        }
+    }
+
+    #[test]
+    fn ウィンドウを勢いよく動かすと振り落とされる() {
+        let t = Tuning { can_move: false, ..Tuning::default() };
+        let mut world = World { floor: floor(), windows: vec![win(7, 0, 500, 800, 900)] };
+        let mut pet = Pet::new(200.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &t, 120);
+        world.windows[0] = win(7, 300, 500, 1100, 900); // 1フレームで300px
+        pet.step(DT, &world, &t);
+        assert_eq!(pet.mode, Mode::Fall);
+        assert_eq!(pet.ground, None);
+    }
+
+    #[test]
+    fn ウィンドウが閉じたら落ちて床に着く() {
+        let mut world = World { floor: floor(), windows: vec![win(7, 0, 500, 800, 900)] };
+        let mut pet = Pet::new(200.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &Tuning::default(), 120);
+        world.windows.clear();
+        run(&mut pet, &world, &Tuning::default(), 120);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+    }
+
+    #[test]
+    fn 歩き回っても画面の外に出ない() {
+        let world = World { floor: floor(), windows: vec![win(7, 300, 600, 900, 1000)] };
+        let t = Tuning { speed_mult: 3.0, ..Tuning::default() };
+        for seed in 1..20 {
+            let mut pet = Pet::new(0.0, 0.0, 72.0, 72.0, seed);
+            for _ in 0..3000 {
+                pet.step(DT, &world, &t);
+                assert!(pet.x >= 0.0 && pet.x + pet.w <= 1920.0, "x={} seed={seed}", pet.x);
+                assert!(pet.y + pet.h <= 1040.0);
+            }
+        }
+    }
+
+    #[test]
+    fn 床からしばらくすると近くのウィンドウに跳び乗ることがある() {
+        let world = World { floor: floor(), windows: vec![win(9, 100, 800, 1500, 1040)] };
+        let t = Tuning::default();
+        let mut landed = false;
+        for seed in 1..30 {
+            let mut pet = Pet::new(600.0, 968.0, 72.0, 72.0, seed);
+            pet.ground = Some(Ground::Floor);
+            pet.mode = Mode::Idle;
+            for _ in 0..30 * 60 {
+                pet.step(DT, &world, &t);
+                if matches!(pet.ground, Some(Ground::Window { id: 9, .. })) {
+                    landed = true;
+                    break;
+                }
+            }
+            if landed {
+                break;
+            }
+        }
+        assert!(landed, "1分以内にウィンドウへ跳び乗らなかった");
+    }
+
+    #[test]
+    fn つかんで投げると落ちて着地する() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning::default();
+        let mut pet = Pet::new(500.0, 900.0, 72.0, 72.0, 1);
+        pet.grab();
+        assert_eq!(pet.mode, Mode::Dragged);
+        for i in 0..10 {
+            pet.drag_to(500.0 + i as f64 * 20.0, 600.0, DT);
+            pet.step(DT, &world, &t);
+        }
+        pet.release(&t);
+        assert_eq!(pet.mode, Mode::Fall);
+        assert!(pet.vx > 0.0, "右へ動かしていたので右へ飛ぶ");
+        run(&mut pet, &world, &t, 300);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+    }
+
+    #[test]
+    fn たまごや一時停止中は歩かない() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning { can_move: false, ..Tuning::default() };
+        let mut pet = Pet::new(500.0, 0.0, 72.0, 72.0, 1);
+        run(&mut pet, &world, &t, 60);
+        let x = pet.x;
+        run(&mut pet, &world, &t, 600);
+        assert_eq!(pet.x, x);
+        assert_eq!(pet.mode, Mode::Idle);
+    }
+}

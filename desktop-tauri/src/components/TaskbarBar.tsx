@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Leaf, Pause, X, Zap } from "lucide-react";
+import { Leaf, PawPrint, Pause, X, Zap } from "lucide-react";
 import { fetchStatus, spriteUrl } from "../api";
 import type { PetStatus } from "../types";
 
@@ -11,6 +11,14 @@ export function TaskbarBar() {
   const [walkX, setWalkX] = useState(28);
   const [dir, setDir] = useState<1 | -1>(1);
   const pressRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
+  // デスクトップペット（試作）が出ているか
+  const [petOn, setPetOn] = useState(true);
+
+  useEffect(() => {
+    invoke<boolean>("get_desktop_pet")
+      .then(setPetOn)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const load = () => fetchStatus().then((s) => s && setStatus(s));
@@ -70,6 +78,15 @@ export function TaskbarBar() {
     }
   };
 
+  // 肉球ボタン：デスクトップペットを出す・しまう
+  const handleTogglePet = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = !petOn;
+    invoke<boolean>("set_desktop_pet", { enabled: next })
+      .then(setPetOn)
+      .catch(() => {});
+  };
+
   const handleQuit = (e: React.MouseEvent) => {
     e.stopPropagation();
     invoke("quit_app").catch(() => {});
@@ -95,6 +112,20 @@ export function TaskbarBar() {
         className="opacity-0 group-hover:opacity-100 absolute -top-0.5 -right-0.5 z-20 w-4 h-4 rounded-full bg-slate-900/90 hover:bg-red-500 text-slate-300 hover:text-white flex items-center justify-center border border-white/20 transition cursor-pointer"
       >
         <X className="w-2.5 h-2.5" />
+      </button>
+
+      <button
+        onMouseDown={(e) => e.stopPropagation()}
+        onMouseUp={(e) => e.stopPropagation()}
+        onClick={handleTogglePet}
+        title={petOn ? "デスクトップのキャラをしまう" : "キャラをデスクトップに出す"}
+        className={`opacity-0 group-hover:opacity-100 absolute -top-0.5 right-4 z-20 w-4 h-4 rounded-full border border-white/20 flex items-center justify-center transition cursor-pointer ${
+          petOn
+            ? "bg-sky-500/90 text-white hover:bg-sky-400"
+            : "bg-slate-900/90 text-slate-300 hover:bg-sky-500 hover:text-white"
+        }`}
+      >
+        <PawPrint className="w-2.5 h-2.5" />
       </button>
 
       <div className="w-full h-full rounded-[10.5px] bg-[#0b1020]/95 backdrop-blur-md flex items-center overflow-hidden px-2 gap-2.5">

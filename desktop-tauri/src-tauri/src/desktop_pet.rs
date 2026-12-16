@@ -1,0 +1,455 @@
+//! デスクトップペット（試作）：キャラが本当にデスクトップの上を歩き、
+//! ほかのアプリのウィンドウのタイトルバーに乗る。
+//!
+//! しくみ：
+//! - キャラと同じ大きさの、透明・枠なし・最前面の小さなウィンドウ（ラベル "pet"）を1枚用意する。
+//!   画面全体をおおう大きなウィンドウにしないので、ほとんどの場所のクリックは下のアプリに届く。
+//!   ただし透明な部分でもウィンドウはクリックを受け取ってしまうので、
+//!   カーソルがキャラの絵の外にあるときは「クリックを下に通す」設定に切り替える。
+//! - このファイルのループが約30回/秒、
+//!   ① Windows API でほかのウィンドウの位置を読む
+//!   ② pet_sim.rs で「次にどこへ動くか」を計算する
+//!   ③ "pet" ウィンドウをその位置へ動かす
+//!   をくり返す。デスクトップマスコットの「しめじ」と同じ考え方。
+//! - 見た目（どの画像を出すか・向き）は React 側（DesktopPet.tsx）が担当し、
+//!   ここからは "desktop-pet" イベントで「今の動き」と「向き」だけを送る。
+//! - 動画やゲームを全画面で見ているときは、じゃまにならないように隠れる。
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic,
+    IsWindowVisible, ShowWindow, GWL_EXSTYLE, SM_SWAPBUTTON, SW_SHOWNOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
+};
+
+use crate::pet_sim::{Ground, Pet, Rect, Tuning, Win, World};
+use crate::AppRuntime;
+
+/// ペットの大きさ（論理ピクセル）。tauri.conf.json の "pet" ウィンドウと同じ値にする
+const PET_SIZE: f64 = 72.0;
+/// 1フレームの間隔（約30fps）
+const FRAME: Duration = Duration::from_millis(33);
+/// これより小さいウィンドウには乗らない（通知やツールチップなど）
+const MIN_WIN_W: i32 = 160;
+const MIN_WIN_H: i32 = 60;
+/// ウィンドウ一覧を読み直す間隔（床で歩いているだけのとき）。
+/// 落下中・ドラッグ中・ウィンドウの上にいる間は毎フレーム読み直す
+const WINDOWS_REFRESH: Duration = Duration::from_millis(250);
+/// キャラの絵がウィンドウの中で占める横の範囲（画像は左右に透明な余白がある）。
+/// この範囲の外ではクリックを下のアプリに通す
+const HIT_LEFT: f64 = 0.15;
+const HIT_RIGHT: f64 = 0.85;
+
+/// React 側やミニバーから操作するためのスイッチ。Tauri の State として登録する
+pub struct DesktopPetCtl {
+    /// デスクトップペットを出すかどうか（ミニバーの肉球ボタンで切り替え）
+    pub enabled: AtomicBool,
+    /// 「つかまれた」合図。ペットの画像でマウスを押すと立つ
+    grab_requested: AtomicBool,
+}
+
+impl DesktopPetCtl {
+    pub fn new(enabled: bool) -> Arc<Self> {
+        Arc::new(Self {
+            enabled: AtomicBool::new(enabled),
+            grab_requested: AtomicBool::new(false),
+        })
+    }
+
+    pub fn request_grab(&self) {
+        self.grab_requested.store(true, Ordering::SeqCst);
+    }
+}
+
+/// ループを別スレッドで動かし始める（setup から1回だけ呼ぶ）
+pub fn start(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
+    thread::spawn(move || run_loop(app, ctl, runtime));
+}
+
+/// つかまれている間の記録
+struct DragInfo {
+    /// カーソルとペット左上のずれ（つかんだ場所がずれないように）
+    offset: (f64, f64),
+    /// つかんだときのカーソル位置
+    start: (i32, i32),
+    /// 少しでも引っぱったか（引っぱらずに離したら「クリック」とみなす）
+    moved: bool,
+}
+
+fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
+    let my_pid = std::process::id();
+    let mut pet: Option<Pet> = None;
+    let mut shown = false;
+    let mut last = Instant::now();
+    let mut last_pos = (i32::MIN, i32::MIN);
+    let mut last_size = 0u32;
+    let mut last_view = (String::new(), 0);
+    let mut view_sent_at = Instant::now();
+    let mut tuning = Tuning::default();
+    let mut tuning_at = Instant::now() - Duration::from_secs(10);
+    let mut drag: Option<DragInfo> = None;
+    let mut windows_cache: Vec<Win> = Vec::new();
+    let mut windows_at = Instant::now() - Duration::from_secs(10);
+    let mut fullscreen = false;
+    let mut fullscreen_at = Instant::now() - Duration::from_secs(10);
+    // いま「クリックを下に通す」設定になっているか（None = まだ一度も設定していない）
+    let mut passthrough: Option<bool> = None;
+
+    loop {
+        thread::sleep(FRAME);
+
+        let Some(win) = app.get_webview_window("pet") else {
+            continue;
+        };
+
+        // オフのとき・全画面のアプリを見ているときは、隠して待つだけ（CPU をほとんど使わない）
+        let now = Instant::now();
+        if let Some(p) = pet.as_ref() {
+            if now.duration_since(fullscreen_at) >= Duration::from_millis(500) {
+                let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
+                fullscreen = fullscreen_app_at(cx as i32, cy as i32, my_pid);
+                fullscreen_at = now;
+            }
+        }
+        if !ctl.enabled.load(Ordering::SeqCst) || (fullscreen && drag.is_none()) {
+            if shown {
+                let _ = win.hide();
+                shown = false;
+            }
+            drag = None;
+            thread::sleep(Duration::from_millis(200));
+            last = Instant::now();
+            continue;
+        }
+
+        let dt = now.duration_since(last).as_secs_f64();
+        last = now;
+
+        // 画面の拡大率（125% なら 1.25）に合わせてペットの大きさを決める
+        let scale = win.scale_factor().unwrap_or(1.0);
+        let size = (PET_SIZE * scale).round() as u32;
+        if size != last_size {
+            let _ = win.set_size(PhysicalSize::new(size, size));
+            last_size = size;
+            // 拡大率の違う画面へ移ると Windows が位置もずらすので、次は必ず置き直す
+            last_pos = (i32::MIN, i32::MIN);
+        }
+
+        // 育成の状態（ドパ寄り・セロ寄り・一時停止）は1秒に1回読めば十分
+        if now.duration_since(tuning_at) >= Duration::from_secs(1) {
+            tuning = read_tuning(&runtime);
+            tuning_at = now;
+        }
+        tuning.scale = scale;
+
+        // はじめてオンになったときは、カーソルがある画面の上のほうから落ちてくる
+        let p = pet.get_or_insert_with(|| {
+            let c = cursor_pos();
+            let wa = work_area_at(c.0, c.1);
+            let x = (wa.right - (300.0 * scale) as i32).max(wa.left) as f64;
+            Pet::new(x, wa.top as f64, size as f64, size as f64, seed())
+        });
+        p.w = size as f64;
+        p.h = size as f64;
+
+        // ── つかむ・はなす ──
+        if ctl.grab_requested.swap(false, Ordering::SeqCst) {
+            let c = cursor_pos();
+            p.grab();
+            drag = Some(DragInfo {
+                offset: (c.0 as f64 - p.x, c.1 as f64 - p.y),
+                start: c,
+                moved: false,
+            });
+        }
+        if let Some(d) = drag.as_mut() {
+            let c = cursor_pos();
+            let dist = (((c.0 - d.start.0).pow(2) + (c.1 - d.start.1).pow(2)) as f64).sqrt();
+            if dist > 6.0 * scale {
+                d.moved = true;
+            }
+            p.drag_to(c.0 as f64 - d.offset.0, c.1 as f64 - d.offset.1, dt);
+            if !main_button_down() {
+                p.release(&tuning);
+                if !d.moved {
+                    p.hop(&tuning); // 引っぱらずに離した＝クリック → ぴょんと跳ねる
+                }
+                drag = None;
+            }
+        }
+
+        // ── 世界を読んで1フレーム進める ──
+        // ウィンドウ一覧は、足場として使っているときだけ毎フレーム読み直す
+        let needs_fresh = !matches!(p.ground, Some(Ground::Floor));
+        if needs_fresh || now.duration_since(windows_at) >= WINDOWS_REFRESH {
+            windows_cache = collect_windows(my_pid);
+            windows_at = now;
+        }
+        let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
+        let world = World {
+            floor: work_area_at(cx as i32, cy as i32),
+            windows: std::mem::take(&mut windows_cache),
+        };
+        p.step(dt, &world, &tuning);
+        windows_cache = world.windows;
+
+        // ── ウィンドウを動かす（位置が変わったときだけ）──
+        let pos = p.pos();
+        if pos != last_pos {
+            let _ = win.set_position(PhysicalPosition::new(pos.0, pos.1));
+            last_pos = pos;
+        }
+        if !shown {
+            show_without_focus(&win);
+            shown = true;
+            passthrough = None; // 表示し直したら設定もし直す
+        }
+
+        // ── カーソルがキャラの絵の上にあるときだけクリックを受け取る ──
+        let c = cursor_pos();
+        let (px, py) = (c.0 as f64 - p.x, c.1 as f64 - p.y);
+        let over = px >= p.w * HIT_LEFT && px < p.w * HIT_RIGHT && py >= 0.0 && py < p.h;
+        let want = !over && drag.is_none();
+        if passthrough != Some(want) {
+            let _ = win.set_ignore_cursor_events(want);
+            passthrough = Some(want);
+        }
+
+        // ── 見た目が変わったとき（と、念のため2秒に1回）React に知らせる ──
+        let view = (p.mode.as_str().to_string(), p.facing);
+        if view != last_view || now.duration_since(view_sent_at) >= Duration::from_secs(2) {
+            let _ = app.emit_to(
+                "pet",
+                "desktop-pet",
+                json!({ "mode": view.0, "facing": view.1 }),
+            );
+            last_view = view;
+            view_sent_at = now;
+        }
+    }
+}
+
+/// フォーカスを奪わずにペットのウィンドウを出す。
+/// ふつうの show() だと、使っているアプリからキーボード入力を横取りしてしまう
+fn show_without_focus(win: &tauri::WebviewWindow) {
+    match win.hwnd() {
+        Ok(h) => unsafe {
+            let _ = ShowWindow(HWND(h.0), SW_SHOWNOACTIVATE);
+        },
+        Err(_) => {
+            let _ = win.show();
+        }
+    }
+}
+
+/// 育成の状態から動き方を決める
+fn read_tuning(runtime: &AppRuntime) -> Tuning {
+    let g = runtime.inner.lock().unwrap();
+    let form = g.state.get_form();
+    let speed_mult = match form.alignment {
+        "dopa" => 1.8, // ドパ寄りはせかせか
+        "sero" => 0.6, // セロ寄りはのんびり
+        _ => 1.0,
+    };
+    Tuning {
+        scale: 1.0, // 呼び出し側で上書きする
+        speed_mult,
+        // たまごは歩けない。一時停止中もじっとしている
+        can_move: form.form_id != "egg" && !g.paused,
+    }
+}
+
+fn seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+}
+
+// ───────── ここから Windows API ─────────
+
+fn cursor_pos() -> (i32, i32) {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    (pt.x, pt.y)
+}
+
+/// メインのボタン（ふつうは左ボタン）が今押されているか。
+/// GetAsyncKeyState は物理的なボタンを見るので、左右を入れ替えている人（左利き設定）なら右ボタンを見る。
+/// 戻り値の一番上のビットが「押されている」
+fn main_button_down() -> bool {
+    unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+        (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0
+    }
+}
+
+fn monitor_info(mon: HMONITOR) -> Option<MONITORINFO> {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetMonitorInfoW(mon, &mut info).as_bool().then_some(info) }
+}
+
+/// 点 (x, y) の画面で、全画面のアプリ（動画・ゲーム・スライドショー）が前に出ているか。
+/// 最大化したウィンドウはタスクバーの分だけ小さいので、ここでは「全画面」に入らない
+fn fullscreen_app_at(x: i32, y: i32, my_pid: u32) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == my_pid {
+            return false;
+        }
+        // デスクトップそのもの（壁紙）は画面いっぱいだが、全画面アプリではない
+        let class = class_name(fg);
+        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+            return false;
+        }
+        let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if mon != MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) {
+            return false; // 別のモニターの話
+        }
+        let Some(info) = monitor_info(mon) else {
+            return false;
+        };
+        let mut r = RECT::default();
+        if GetWindowRect(fg, &mut r).is_err() {
+            return false;
+        }
+        let m = info.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
+}
+
+fn class_name(hwnd: HWND) -> String {
+    let mut cls = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, &mut cls) };
+    String::from_utf16_lossy(&cls[..n.max(0) as usize])
+}
+
+/// 点 (x, y) に一番近いモニターの「作業領域」（タスクバーを除いた範囲）
+fn work_area_at(x: i32, y: i32) -> Rect {
+    let mon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    match monitor_info(mon) {
+        Some(info) => {
+            let r = info.rcWork;
+            Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+        }
+        None => Rect { left: 0, top: 0, right: 1920, bottom: 1040 }, // 取れなかったときの予備
+    }
+}
+
+/// EnumWindows のコールバックに渡す入れ物
+struct Collect {
+    my_pid: u32,
+    out: Vec<Win>,
+}
+
+/// 乗れる候補のウィンドウを、手前（最前面）から順に集める。
+/// EnumWindows はもともと手前から順にウィンドウを返してくれる。
+fn collect_windows(my_pid: u32) -> Vec<Win> {
+    let mut c = Collect { my_pid, out: Vec::with_capacity(32) };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut c as *mut Collect as isize));
+    }
+    c.out
+}
+
+unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let c = &mut *(lparam.0 as *mut Collect);
+    if let Some(rect) = candidate_rect(hwnd, c.my_pid) {
+        c.out.push(Win { id: hwnd.0 as isize, rect });
+    }
+    BOOL(1) // 1 = 続ける
+}
+
+/// 乗ってよいウィンドウなら、その見えている範囲を返す
+unsafe fn candidate_rect(hwnd: HWND, my_pid: u32) -> Option<Rect> {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return None; // 見えていない・最小化されている
+    }
+
+    // 自分のアプリ（ミニバー・詳細ウィンドウ・ペット自身）には乗らない
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == my_pid {
+        return None;
+    }
+
+    // ほかの仮想デスクトップにあるもの・裏で隠れているストアアプリ（"cloaked"）は除く
+    let mut cloaked = 0u32;
+    let ok = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        std::mem::size_of::<u32>() as u32,
+    )
+    .is_ok();
+    if ok && cloaked != 0 {
+        return None;
+    }
+
+    // ツールウィンドウ（小さな補助窓）や、クリックが素通りする透明窓は除く
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TOOLWINDOW.0 != 0 || ex & WS_EX_TRANSPARENT.0 != 0 {
+        return None;
+    }
+
+    // 見えている枠の位置。Windows 10/11 の GetWindowRect は見えない影の分だけ大きいので、
+    // DWM に「実際に見えている範囲」を聞く。だめなら GetWindowRect を使う
+    let mut r = RECT::default();
+    let ok = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut r as *mut RECT as *mut c_void,
+        std::mem::size_of::<RECT>() as u32,
+    )
+    .is_ok();
+    if !ok && GetWindowRect(hwnd, &mut r).is_err() {
+        return None;
+    }
+    if r.right - r.left < MIN_WIN_W || r.bottom - r.top < MIN_WIN_H {
+        return None; // 小さすぎる
+    }
+
+    // タイトルのないウィンドウ・デスクトップ本体・タスクバーは除く。
+    // InternalGetWindowText は相手のアプリにメッセージを送らないので、
+    // 応答しないアプリがあってもこのループが止まらない
+    let mut title = [0u16; 2];
+    if InternalGetWindowText(hwnd, &mut title) <= 0 {
+        return None;
+    }
+    if matches!(
+        class_name(hwnd).as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    ) {
+        return None;
+    }
+    Some(Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+}
