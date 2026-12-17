@@ -1,7 +1,9 @@
 #![recursion_limit = "256"]
 
 mod adaption;
+mod desktop_pet;
 mod local_api;
+mod pet_sim;
 mod state;
 mod updater;
 mod win32;
@@ -18,6 +20,7 @@ use crate::adaption::{
     fetch_adaption_advice, migrate_settings, AdaptionConfig, AdaptionObservation, AdaptionSettings,
     DEFAULT_MODEL,
 };
+use crate::desktop_pet::DesktopPetCtl;
 use crate::state::{classify_window, resolve_data_dir, Classification, PetState, FORMS};
 use crate::updater::{check_latest_release, download_and_install, UpdateInfo};
 use crate::win32::{close_browser_tab, get_active_window_info, is_browser_process, minimize_window, open_url};
@@ -411,7 +414,7 @@ impl AppRuntime {
             }
             "yt_command" => {
                 let cmd = data.get("command").and_then(|x| x.as_str()).unwrap_or("");
-                if matches!(cmd, "speed_2x" | "scroll_shorts" | "sero_calm") {
+                if matches!(cmd, "speed_2x" | "scroll_shorts" | "sero_calm" | "browser_pet") {
                     {
                         let mut g = self.inner.lock().unwrap();
                         g.yt_cmd_id += 1;
@@ -420,6 +423,8 @@ impl AppRuntime {
                     let (msg, acc) = match cmd {
                         "speed_2x" => ("⚡ YouTube動画に「勝手に2倍速」指令を送ったぜ！", "#EC4899"),
                         "scroll_shorts" => ("⚡ YouTubeに「Shortsスクロール/おすすめ再生」指令を送ったぜ！", "#EC4899"),
+                        // Chrome拡張が開いているページにキャラを出す（拡張の browser-pet.js が受け取る）
+                        "browser_pet" => ("🌐 ブラウザにおじゃましに行くね！", "#38BDF8"),
                         _ => ("🌿 YouTubeに「0.75倍速＆モノクロ化」指令を送ったよ！", "#10B981"),
                     };
                     self.set_dialogue(msg.into(), Some(acc.into()));
@@ -707,6 +712,37 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// デスクトップペット（試作）を出すか。ミニバーの肉球ボタンから呼ぶ
+#[tauri::command]
+fn set_desktop_pet(ctl: tauri::State<'_, Arc<DesktopPetCtl>>, enabled: bool) -> bool {
+    ctl.enabled.store(enabled, std::sync::atomic::Ordering::SeqCst);
+    enabled
+}
+
+#[tauri::command]
+fn get_desktop_pet(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) -> bool {
+    ctl.enabled.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// デスクトップペットの画像でマウスが押された。
+/// ここからは Rust 側がカーソルを追いかけて、ボタンが離されるまで一緒に動かす
+#[tauri::command]
+fn desktop_pet_grab(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) {
+    ctl.request_grab();
+}
+
+/// デバッグタブの「デスクトップに呼ぶ」ボタン。ペットをオンにして画面の真ん中に出す
+#[tauri::command]
+fn desktop_pet_summon(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) {
+    ctl.request_summon();
+}
+
+/// デバッグタブの「近くのウィンドウに乗せる」ボタン。見つけたウィンドウの一覧をターミナルに出す
+#[tauri::command]
+fn desktop_pet_jump(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) {
+    ctl.request_jump();
+}
+
 /// 設定タブの「保存」ボタンから呼ばれる。
 /// ローカルHTTP API（拡張機能からも届く）ではなく Tauri コマンドにしているのは、
 /// アプリ自身の画面からしかキーを書き換えられないようにするため。
@@ -784,16 +820,30 @@ pub fn run() {
     let rt_upd = Arc::clone(&runtime);
     // runtime は .manage に move するので、setup で使う分を先に作っておく
     let rt_setup = Arc::clone(&runtime);
+    let rt_pet = Arc::clone(&runtime);
+    // デスクトップペット（試作）。最初からオン。ミニバーの肉球ボタンでオフにできる
+    let pet_ctl = DesktopPetCtl::new(true);
+    let pet_ctl_setup = Arc::clone(&pet_ctl);
 
     tauri::Builder::default()
         // Tauri コマンドから State<Arc<AppRuntime>> として受け取れるように登録
         .manage(runtime)
+        .manage(pet_ctl)
         .invoke_handler(tauri::generate_handler![
             toggle_main_window,
             quit_app,
-            save_adaption_settings
+            save_adaption_settings,
+            set_desktop_pet,
+            get_desktop_pet,
+            desktop_pet_grab,
+            desktop_pet_summon,
+            desktop_pet_jump
         ])
         .on_window_event(|win, event| {
+            // ペットは自分で画面の中に収まるように動くので、ここでは押し戻さない
+            if win.label() == "pet" {
+                return;
+            }
             if let tauri::WindowEvent::Moved(_) = event {
                 clamp_window_to_work_area(win);
             }
@@ -813,6 +863,7 @@ pub fn run() {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 rt_upd.spawn_update_check();
             });
+            desktop_pet::start(app.handle().clone(), pet_ctl_setup, rt_pet);
             Ok(())
         })
         .run(tauri::generate_context!())
