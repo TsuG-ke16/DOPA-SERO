@@ -2,8 +2,116 @@
 // ベースの部屋（room.png: 736x412, 4pxドット基準）の家具・クリック位置を崩さずに、
 // 空いている壁・床・窓辺・マグカップの上などに小物を出し入れして生活感を出す。
 import type { LookId } from "../types";
+import type { TimePhase } from "./timeOfDay";
 
 const INK = "#1d1630";
+
+/** 窓の外（left: 212, top: 44, width: 140, height: 108）のドット絵の雲・夕日・月と星 */
+export function WindowSkyOverlay({ phase }: { phase: TimePhase }) {
+  if (phase === "morning" || phase === "day") {
+    return (
+      <svg
+        width="140"
+        height="108"
+        viewBox="0 0 35 27"
+        className="pixelated absolute inset-0 pointer-events-none"
+      >
+        {/* ふわっと浮かぶ白いドット雲 */}
+        <rect x="4" y="6" width="8" height="2" fill="#ffffff" opacity="0.88" />
+        <rect x="6" y="4" width="5" height="2" fill="#ffffff" opacity="0.88" />
+        <rect x="20" y="10" width="9" height="2" fill="#ffffff" opacity="0.82" />
+        <rect x="22" y="8" width="5" height="2" fill="#ffffff" opacity="0.82" />
+      </svg>
+    );
+  }
+  if (phase === "evening") {
+    return (
+      <svg
+        width="140"
+        height="108"
+        viewBox="0 0 35 27"
+        className="pixelated absolute inset-0 pointer-events-none"
+      >
+        {/* 沈みゆく夕日 */}
+        <rect x="13" y="14" width="6" height="6" fill="#fff0b3" />
+        <rect x="14" y="13" width="4" height="8" fill="#ffe082" />
+        <rect x="12" y="15" width="8" height="4" fill="#ffe082" />
+        {/* 夕焼け雲 */}
+        <rect x="3" y="8" width="9" height="2" fill="#ffb8a2" opacity="0.85" />
+        <rect x="23" y="11" width="8" height="2" fill="#ff9ea8" opacity="0.8" />
+      </svg>
+    );
+  }
+  // night / late_night: 三日月とまたたく星
+  return (
+    <svg
+      width="140"
+      height="108"
+      viewBox="0 0 35 27"
+      className="pixelated absolute inset-0 pointer-events-none"
+    >
+      {/* 三日月 */}
+      <rect x="23" y="4" width="4" height="1" fill="#fef08a" />
+      <rect x="22" y="5" width="3" height="1" fill="#fef08a" />
+      <rect x="22" y="6" width="2" height="3" fill="#fef08a" />
+      <rect x="22" y="9" width="3" height="1" fill="#fef08a" />
+      <rect x="23" y="10" width="4" height="1" fill="#fef08a" />
+      {/* 星 */}
+      <rect x="5" y="5" width="1" height="1" fill="#ffffff" />
+      <rect x="11" y="9" width="1" height="1" fill="#fef08a" />
+      <rect x="7" y="14" width="1" height="1" fill="#bae6fd" />
+      <rect x="17" y="6" width="1" height="1" fill="#ffffff" />
+      <rect x="29" y="12" width="1" height="1" fill="#fef08a" />
+      <rect x="14" y="16" width="1" height="1" fill="#ffffff" opacity="0.8" />
+    </svg>
+  );
+}
+
+/** 深夜のおやすみ演出（ベッド横のやさしい常夜灯の光＋ぷかぷか浮かぶ Zzz） */
+export function SleepZzz({ left, top }: { left: number; top: number }) {
+  return (
+    <div className="absolute pointer-events-none select-none" style={{ left, top }}>
+      <span
+        className="absolute text-[15px] font-black animate-bounce"
+        style={{
+          left: 0,
+          top: 10,
+          color: "#dbeafe",
+          textShadow: "0 2px 6px rgba(15, 23, 42, 0.85)",
+          animationDuration: "2.2s",
+        }}
+      >
+        Z
+      </span>
+      <span
+        className="absolute text-[12px] font-black animate-bounce"
+        style={{
+          left: 16,
+          top: -2,
+          color: "#bfdbfe",
+          textShadow: "0 2px 6px rgba(15, 23, 42, 0.85)",
+          animationDuration: "2.2s",
+          animationDelay: "0.4s",
+        }}
+      >
+        z
+      </span>
+      <span
+        className="absolute text-[10px] font-black animate-bounce"
+        style={{
+          left: 28,
+          top: -12,
+          color: "#93c5fd",
+          textShadow: "0 2px 6px rgba(15, 23, 42, 0.85)",
+          animationDuration: "2.2s",
+          animationDelay: "0.8s",
+        }}
+      >
+        z
+      </span>
+    </div>
+  );
+}
 
 export function RoomDecor({ look, a }: { look: LookId; a: number }) {
   const isDopa = look === "dopa" || look === "dopa_max";

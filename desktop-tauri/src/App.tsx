@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { BarChart3, Clock, Heart } from "lucide-react";
+import { BarChart3, Clock, Gift, Heart, MapPin, Sparkles, X } from "lucide-react";
 import { fetchStatus, sendAction } from "./api";
 import type { ItemSummary, LookId, PetStatus } from "./types";
 import { AdoptScreen } from "./components/AdoptScreen";
@@ -18,7 +18,16 @@ import { DebugPanel } from "./components/DebugPanel";
 import { FocusReportModal } from "./components/FocusReportModal";
 import { PetSprite } from "./pet/PetSprite";
 import { GlassBox, useLookClock } from "./room/Glass";
-import { RoomDecor } from "./room/RoomDecor";
+import { RoomDecor, SleepZzz, WindowSkyOverlay } from "./room/RoomDecor";
+import {
+  TIME_ROOM_OVERLAY,
+  TIME_SKY,
+  getTimePhase,
+  isPetSleeping,
+  sleepLine,
+  type TimeOverride,
+  type TimePhase,
+} from "./room/timeOfDay";
 import {
   FONT_DOT,
   FONT_UI,
@@ -55,8 +64,17 @@ export default function App() {
   const [closetOpen, setClosetOpen] = useState(false);
   const [panelMode, setPanelMode] = useState<"focus" | "report" | null>(null);
   const [debugOpen, setDebugOpen] = useState(false);
+  const [timeOverride, setTimeOverride] = useState<TimeOverride>("auto");
+  const [hour, setHour] = useState(() => new Date().getHours());
   /** 部屋の下に少しだけ出すお知らせ（出かけられなかったときなど） */
   const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = setInterval(() => setHour(new Date().getHours()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  const phase: TimePhase = timeOverride === "auto" ? getTimePhase(hour) : timeOverride;
 
   const refresh = async () => {
     const s = await fetchStatus();
@@ -196,6 +214,7 @@ export default function App() {
             <Room
               status={status}
               look={look}
+              phase={phase}
               a={a}
               bob={bob}
               closetOpen={closetOpen}
@@ -235,7 +254,15 @@ export default function App() {
           )}
         </div>
 
-        {debugOpen && status && <DebugPanel status={status} onStatus={setStatus} onHide={() => setDebugOpen(false)} />}
+        {debugOpen && status && (
+          <DebugPanel
+            status={status}
+            onStatus={setStatus}
+            onHide={() => setDebugOpen(false)}
+            timeOverride={timeOverride}
+            onTimeOverride={setTimeOverride}
+          />
+        )}
       </GlassBox>
     </div>
   );
@@ -246,6 +273,7 @@ export default function App() {
 function Room({
   status,
   look,
+  phase,
   a,
   bob,
   closetOpen,
@@ -258,6 +286,7 @@ function Room({
 }: {
   status: PetStatus;
   look: LookId;
+  phase: TimePhase;
   a: number;
   bob: number;
   closetOpen: boolean;
@@ -269,11 +298,18 @@ function Room({
   onRefresh: () => Promise<void>;
 }) {
   const away = !!status.explore;
+  const sleeping = !away && !status.desktop_pet_shown && isPetSleeping(phase, look, !!status.focus?.active);
   const [screenBg, screenGlow] = screenLight(look, a);
   const [tintMul, tintAdd] = roomTint(look, a);
+  const timeOverlay = TIME_ROOM_OVERLAY[phase];
   const dj = dopaJar(look, a);
   const sj = seroJar(look);
-  const line = useRoomLine(status, look);
+  const rawLine = useRoomLine(status, look);
+  const line = sleeping
+    ? sleepLine(look)
+    : phase === "late_night" && look === "dopa_max"
+      ? "まだ寝ない！あと1本だけ…"
+      : rawLine;
   const [going, setGoing] = useState(false);
 
   // マウスカーソルの方を向いて眺める + 多彩なモーション（なでられ喜び・伸び・きょろきょろ・ぴょんっ）
@@ -379,7 +415,9 @@ function Room({
       onMouseLeave={handleRoomMouseLeave}
     >
       {/* 部屋の絵の下にしく層（まどの外、モニターの画面、びんの中身）。部屋の絵のその場所はすけている */}
-      <div className="absolute" style={{ left: 212, top: 44, width: 140, height: 108, background: SKY[look] }} />
+      <div className="absolute overflow-hidden" style={{ left: 212, top: 44, width: 140, height: 108, background: TIME_SKY[phase] }}>
+        <WindowSkyOverlay phase={phase} />
+      </div>
       <div
         className="absolute flex flex-col items-center justify-center"
         style={{
@@ -419,9 +457,24 @@ function Room({
       {/* 案A：ドパ寄り・セロ寄りごとの部屋内装小物 */}
       <RoomDecor look={look} a={a} />
 
-      {/* 部屋ぜんたいの明かり */}
+      {/* 部屋ぜんたいの明かり（見た目＋時間帯） */}
       <div className="absolute inset-0 pointer-events-none" style={{ background: tintMul, mixBlendMode: "multiply" }} />
       {tintAdd !== "none" && <div className="absolute inset-0 pointer-events-none" style={{ background: tintAdd, mixBlendMode: "screen" }} />}
+      {timeOverlay.bg !== "transparent" && (
+        <div
+          className="absolute inset-0 pointer-events-none transition-colors duration-700"
+          style={{ background: timeOverlay.bg, mixBlendMode: timeOverlay.blend }}
+        />
+      )}
+      {phase === "late_night" && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              "radial-gradient(circle at 310px 300px, rgba(254, 240, 178, 0.16) 0%, rgba(15, 23, 42, 0) 44%)",
+          }}
+        />
+      )}
 
       {/* 天井の電球 */}
       {Array.from({ length: 15 }, (_, i) => {
@@ -517,22 +570,25 @@ function Room({
           <button
             type="button"
             onClick={handleKidClick}
-            title="なでる"
-            className="absolute cursor-pointer bg-transparent border-0 p-0"
-            style={{ left: 384, top: 236, width: 128, height: 128 }}
+            title={sleeping ? "すやすや寝てるよ（クリックでなでる）" : "なでる"}
+            className="absolute cursor-pointer bg-transparent border-0 p-0 transition-all duration-500"
+            style={{ left: sleeping ? 286 : 384, top: sleeping ? 244 : 236, width: 128, height: 128 }}
           >
-            <div className={`w-full h-full ${motionClass}`}>
+            <div className={`w-full h-full ${sleeping ? "animate-pulse" : motionClass}`} style={sleeping ? { animationDuration: "3.4s" } : undefined}>
               <PetSprite
                 lookId={look}
-                frame={bob}
+                frame={sleeping ? 0 : bob}
                 worn={status.worn}
                 customSkins={status.custom_skins}
                 alt="この子"
                 className="w-full h-full"
                 style={{
-                  transform: `rotate(${gazeTilt.toFixed(1)}deg) scaleY(${gazeStretch}) scaleX(${facing})`,
+                  transform: sleeping
+                    ? "rotate(-9deg) scaleY(0.92) scaleX(0.96)"
+                    : `rotate(${gazeTilt.toFixed(1)}deg) scaleY(${gazeStretch}) scaleX(${facing})`,
                   transformOrigin: "50% 100%",
-                  transition: "transform 160ms ease-out",
+                  transition: "transform 220ms ease-out",
+                  filter: sleeping ? "brightness(0.88)" : undefined,
                 }}
               />
             </div>
@@ -544,17 +600,18 @@ function Room({
               />
             ))}
           </button>
-          {line && (
+          {sleeping && <SleepZzz left={374} top={242} />}
+          {line && !status.souvenir && (
             <div
               className="absolute text-center px-2.5 py-1.5 pointer-events-none"
               style={{
-                left: 372,
-                top: 188,
+                left: sleeping ? 276 : 372,
+                top: sleeping ? 210 : 188,
                 width: 152,
                 fontFamily: FONT_DOT,
                 fontSize: 14,
                 lineHeight: 1.3,
-                background: "rgba(255, 255, 255, 0.86)",
+                background: sleeping ? "rgba(226, 232, 240, 0.88)" : "rgba(255, 255, 255, 0.86)",
                 borderRadius: 12,
                 boxShadow: "0 4px 12px rgba(36, 28, 58, 0.18)",
                 transform: "translateY(-100%)",
@@ -569,6 +626,64 @@ function Room({
             </div>
           )}
         </>
+      )}
+
+      {/* おでかけの土産話カード（帰還時に Adaption が生成した話を表示） */}
+      {!away && status.souvenir && (
+        <div
+          className="absolute z-20 rounded-2xl px-3.5 py-2.5"
+          style={{
+            left: 176,
+            top: 22,
+            width: 288,
+            background: "rgba(255, 255, 255, 0.92)",
+            backdropFilter: "blur(10px)",
+            boxShadow: "0 10px 26px rgba(36, 28, 58, 0.22)",
+            border: "1px solid rgba(255, 255, 255, 0.8)",
+            color: INK,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold truncate"
+                style={{
+                  background: status.souvenir.side === "dopa" ? "#fce7f3" : "#d1fae5",
+                  color: status.souvenir.side === "dopa" ? "#be185d" : "#047857",
+                }}
+              >
+                <MapPin className="w-3 h-3 shrink-0" />
+                {status.souvenir.place}
+              </span>
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 shrink-0">
+                <Gift className="w-2.5 h-2.5" />
+                {status.souvenir.item_name}
+              </span>
+              {status.souvenir.source === "adaption" && (
+                <span
+                  title="Adaption AI が生成した土産話"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-100 text-indigo-700 shrink-0"
+                >
+                  <Sparkles className="w-2.5 h-2.5" />
+                  AI
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                sendAction("dismiss_souvenir").then(() => onRefresh()).catch(() => {});
+              }}
+              title="とじる"
+              className="p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <p className="text-[12.5px] font-bold leading-snug" style={{ fontFamily: FONT_DOT }}>
+            {status.souvenir.text}
+          </p>
+        </div>
       )}
     </div>
   );

@@ -100,6 +100,16 @@ export interface CustomSkinsInfo {
   item_count: number;
 }
 
+export interface SouvenirStory {
+  place: string;
+  text: string;
+  item_name: string;
+  side: "dopa" | "sero" | string;
+  rare: boolean;
+  source: "adaption" | "local" | string;
+  at_ts: number;
+}
+
 export interface PetStatus {
   /** いまの見た目 */
   look_id: LookId;
@@ -167,6 +177,8 @@ export interface PetStatus {
   custom_skins?: CustomSkinsInfo;
   /** いっしょに集中（ポモドーロ＆YouTubeブロック） */
   focus?: FocusSession;
+  /** おでかけから帰ってきたときの土産話（Adaption生成） */
+  souvenir?: SouvenirStory | null;
   /** きろく（今日の合計・1週間グラフ・よく使うアプリ分類） */
   report?: ReportSummary;
 }

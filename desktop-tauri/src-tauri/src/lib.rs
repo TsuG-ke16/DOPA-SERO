@@ -23,7 +23,8 @@ use serde_json::{json, Value};
 use tauri::{Manager, PhysicalPosition};
 
 use crate::adaption::{
-    fetch_adaption_advice, migrate_settings, AdaptionConfig, AdaptionObservation, AdaptionSettings,
+    fetch_adaption_advice, fetch_souvenir_story, local_souvenir_fallback, migrate_settings,
+    AdaptionConfig, AdaptionObservation, AdaptionSettings, SouvenirRequest, SouvenirStory,
     DEFAULT_MODEL,
 };
 use crate::desktop_pet::DesktopPetCtl;
@@ -61,6 +62,7 @@ pub struct RuntimeInner {
     pub last_adaption_ts: Instant,
     pub update_info: UpdateInfo,
     pub focus: FocusSession,
+    pub souvenir: Option<SouvenirStory>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -147,6 +149,7 @@ impl AppRuntime {
                 last_adaption_ts: Instant::now() - Duration::from_secs(60),
                 update_info: UpdateInfo::default(),
                 focus: FocusSession::default(),
+                souvenir: None,
             }),
             settings_dir: RwLock::new(data_dir.clone()),
             data_dir,
@@ -380,6 +383,7 @@ impl AppRuntime {
             "desktop_pet_shown": self.desktop_pet_shown.load(std::sync::atomic::Ordering::SeqCst),
             "custom_skins": custom_skins,
             "focus": g.focus,
+            "souvenir": g.souvenir.as_ref().filter(|s| unix_now().saturating_sub(s.at_ts) <= 90),
             "report": {
                 "today_sero_sec": g.state.today_sero_sec as u64,
                 "today_dopa_sec": g.state.today_dopa_sec as u64,
@@ -566,6 +570,11 @@ impl AppRuntime {
                 say(&mut g, "集中タイマーを止めたよ。またいつでもね！".into(), "#64748B".into());
                 json!({"ok": true})
             }
+            "dismiss_souvenir" => {
+                let mut g = self.inner.lock().unwrap();
+                g.souvenir = None;
+                json!({"ok": true})
+            }
             "set_app_override" => {
                 let app_name = data.get("app").and_then(|x| x.as_str()).unwrap_or("").trim();
                 let category = data.get("category").and_then(|x| x.as_str()).unwrap_or("");
@@ -733,18 +742,44 @@ impl AppRuntime {
         }
     }
 
-    /// 探検から帰ってきたときに呼ぶ。拾ったアイテムの名前を入れたセリフを出す
-    fn on_trip_back(&self, r: TripResult) {
-        let mut g = self.inner.lock().unwrap();
-        let scene = if r.item.rare { "explore_rare" } else { "explore_back" };
-        let line = g
-            .state
-            .pick_line(scene, "", r.item.name)
-            .or_else(|| g.state.pick_line("explore_back", "", r.item.name))
-            .unwrap_or_else(|| format!("ただいま！{}みつけたよ", r.item.name));
-        let line = if r.new_item { line } else { format!("{line}（もう持ってたやつだった）") };
-        let acc = g.state.get_look().accent_color.to_string();
-        say(&mut g, line, acc);
+    /// 探検から帰ってきたときに呼ぶ。拾ったアイテムと「おでかけの土産話」を出す（Adaption 有効時はAI生成に差し替え）
+    fn on_trip_back(self: &Arc<Self>, r: TripResult) {
+        let now_ts = unix_now();
+        let (req, acc) = {
+            let mut g = self.inner.lock().unwrap();
+            let look = g.state.get_look();
+            let req = SouvenirRequest {
+                look_id: look.look_id.to_string(),
+                look_name: look.name.to_string(),
+                alignment: look.alignment.to_string(),
+                side: r.item.side.to_string(),
+                item_name: r.item.name.to_string(),
+                rare: r.item.rare,
+                new_item: r.new_item,
+                top_apps: g.state.get_top_apps(3),
+            };
+            let fallback = local_souvenir_fallback(&req, now_ts);
+            let acc = look.accent_color.to_string();
+            say(&mut g, fallback.text.clone(), acc.clone());
+            g.souvenir = Some(fallback);
+            (req, acc)
+        };
+
+        if self.adaption_enabled() {
+            let rt = Arc::clone(self);
+            tauri::async_runtime::spawn(async move {
+                let cfg = rt.adaption_cfg.read().unwrap().clone();
+                let story = fetch_souvenir_story(&rt.http_client, &cfg, &req, now_ts).await;
+                let mut g = rt.inner.lock().unwrap();
+                // まだ同じ帰還イベントの土産話が表示中なら AI 生成版に更新する
+                if g.souvenir.as_ref().is_some_and(|s| s.at_ts == now_ts) {
+                    if story.source == "adaption" {
+                        say(&mut g, story.text.clone(), acc);
+                    }
+                    g.souvenir = Some(story);
+                }
+            });
+        }
     }
 
     /// setup から1回だけ呼ぶ。設定フォルダを決め、旧保存先（exe の隣）からの移行をしてから

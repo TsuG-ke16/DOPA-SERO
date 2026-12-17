@@ -637,6 +637,234 @@ pub async fn fetch_adaption_advice(
     parse_advice(&text).unwrap_or_else(|| local_fallback(obs))
 }
 
+// ───────── おでかけの土産話（Adaption で生成） ─────────
+
+const SOUVENIR_INSTRUCTIONS: &str = r#"あなたはWindowsデスクトップの部屋に住む育成キャラ「ドパガキ＆セロガキ」です。
+おでかけ（探検）から部屋に帰ってきたところで、プレイヤーに「どこへ行って、何を見てきて、どうやっておみやげアイテムを拾ったか」を楽しく話してください。
+場所は架空のファンタジー・電脳世界・自然のスポットにしてください（現実のファイルやPC内部の話はしないこと）。
+
+必ず以下のJSONオブジェクトのみを出力してください（前後に余計な文章や説明を書かないこと）:
+{
+  "place": "12文字以内の架空の場所名（例: ネオンのゲーム街 / 木漏れ日のこみち）",
+  "story": "75文字以内でキャラの口調になりきった土産話（どこで何を見てきて、アイテムをどう見つけたか）"
+}"#;
+
+#[derive(Debug, Clone)]
+pub struct SouvenirRequest {
+    pub look_id: String,
+    pub look_name: String,
+    pub alignment: String,
+    pub side: String,
+    pub item_name: String,
+    pub rare: bool,
+    pub new_item: bool,
+    pub top_apps: Vec<(String, u64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SouvenirStory {
+    pub place: String,
+    pub text: String,
+    pub item_name: String,
+    pub side: String,
+    pub rare: bool,
+    pub source: String,
+    pub at_ts: u64,
+}
+
+pub fn local_souvenir_fallback(req: &SouvenirRequest, now_ts: u64) -> SouvenirStory {
+    let mut rng = rand::rng();
+    let (places, stories): (&[&str], &[&str]) = if req.side == "dopa" {
+        (
+            &["ネオンのアーケード", "2倍速の路地裏", "キラキラ電脳広場", "ガチャガチャ通り"],
+            if req.rare {
+                &[
+                    "奥の隠しステージがピカピカ光っててさ！一番目立つとこから「{item}」ゲットしてきたよ！",
+                    "超レアな虹色筐体のうらで「{item}」発見！テンション爆上がりなんだけど！",
+                ]
+            } else {
+                &[
+                    "ネオンがギラギラしてる通りで遊んでたら、屋台のすみで「{item}」みつけたんだー！",
+                    "音ゲーみたいなリズムの街をダッシュしてたら、ぴょこんと「{item}」が転がってきたよ！",
+                    "みんなが早送りみたいに歩いてる広場で、「{item}」拾って帰ってきたよ！似合う？",
+                ]
+            },
+        )
+    } else {
+        (
+            &["木漏れ日のこみち", "しずかな図書館の窓辺", "そよ風の丘", "ハーブ茶のテラス"],
+            if req.rare {
+                &[
+                    "森のいちばん奥、光がすーっと差す切り株の上でめずらしい「{item}」を見つけたよ。",
+                    "静かな池のほとりで深呼吸してたら、そっと「{item}」が風に運ばれてきたんだ。",
+                ]
+            } else {
+                &[
+                    "あったかい日だまりでお昼寝してたら、となりのベンチに「{item}」が置いてあったよ。",
+                    "葉っぱがさらさら揺れる道をのんびり歩いてたら、「{item}」を見つけたんだ。はい、おみやげ。",
+                    "小鳥の声をききながらお散歩してたら、きれいな「{item}」を拾ったよ。落ち着く場所だったな。",
+                ]
+            },
+        )
+    };
+
+    let place = places[rng.random_range(0..places.len())].to_string();
+    let tmpl = stories[rng.random_range(0..stories.len())];
+    let mut text = tmpl.replace("{item}", &req.item_name);
+    if !req.new_item {
+        text.push_str("（もう持ってるやつだったけど嬉しかったよ）");
+    }
+
+    SouvenirStory {
+        place,
+        text,
+        item_name: req.item_name.clone(),
+        side: req.side.clone(),
+        rare: req.rare,
+        source: "local".into(),
+        at_ts: now_ts,
+    }
+}
+
+fn parse_souvenir(raw: &str, req: &SouvenirRequest, now_ts: u64) -> Option<SouvenirStory> {
+    let start = raw.find('{')?;
+    let end = raw.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    let v: Value = serde_json::from_str(&raw[start..=end]).ok()?;
+    let place = v
+        .get("place")
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(18).collect::<String>())
+        .unwrap_or_else(|| {
+            if req.side == "dopa" {
+                "ネオンの街".into()
+            } else {
+                "木漏れ日の森".into()
+            }
+        });
+    let text = v
+        .get("story")
+        .or_else(|| v.get("text"))
+        .or_else(|| v.get("dialogue"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())?
+        .chars()
+        .take(96)
+        .collect::<String>();
+
+    Some(SouvenirStory {
+        place,
+        text,
+        item_name: req.item_name.clone(),
+        side: req.side.clone(),
+        rare: req.rare,
+        source: "adaption".into(),
+        at_ts: now_ts,
+    })
+}
+
+pub async fn fetch_souvenir_story(
+    client: &reqwest::Client,
+    cfg: &AdaptionConfig,
+    req: &SouvenirRequest,
+    now_ts: u64,
+) -> SouvenirStory {
+    if !cfg.enabled() {
+        return local_souvenir_fallback(req, now_ts);
+    }
+
+    let side_desc = if req.side == "dopa" {
+        "ドパの世界（ネオン街・ゲームセンター・にぎやかな電脳スポット）"
+    } else {
+        "セロの世界（木漏れ日の森・静かな図書館・そよ風の丘・落ち着いたカフェ）"
+    };
+    let apps_hint = if req.top_apps.is_empty() {
+        "特になし".to_string()
+    } else {
+        req.top_apps
+            .iter()
+            .take(3)
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let user_prompt = format!(
+        "キャラの見た目: {} (look_id={}, alignment={})\n行ってきた世界: {}\n拾ってきたアイテム: 「{}」（レア={}, 初入手={}）\nプレイヤーの最近のアプリ: {}\n帰ってきたばかりのテンションで、どこで何を見てきたかの土産話をJSONのみで返してください。",
+        req.look_name,
+        req.look_id,
+        req.alignment,
+        side_desc,
+        req.item_name,
+        if req.rare { "はい" } else { "いいえ" },
+        if req.new_item { "はい" } else { "もう持っていた" },
+        apps_hint,
+    );
+
+    let is_stack = cfg.model.starts_with("stack/") || cfg.model.starts_with("stack:");
+    let mut body = json!({
+        "model": cfg.model,
+        "instructions": SOUVENIR_INSTRUCTIONS,
+        "input": user_prompt,
+        "max_output_tokens": 512,
+        "temperature": 0.95,
+    });
+    if is_stack {
+        body["agentic_memory"] = json!(true);
+        body["self_improvement"] = json!(true);
+    }
+
+    let Ok(resp) = client
+        .post(ADAPTION_ENDPOINT)
+        .bearer_auth(&cfg.api_key)
+        .timeout(Duration::from_secs(15))
+        .json(&body)
+        .send()
+        .await
+    else {
+        return local_souvenir_fallback(req, now_ts);
+    };
+    if !resp.status().is_success() {
+        return local_souvenir_fallback(req, now_ts);
+    }
+    let Ok(v) = resp.json::<Value>().await else {
+        return local_souvenir_fallback(req, now_ts);
+    };
+
+    let mut text = v
+        .get("output_text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    if text.trim().is_empty() {
+        if let Some(arr) = v.get("output").and_then(|x| x.as_array()) {
+            let mut parts = Vec::new();
+            for item in arr {
+                let itype = item.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                if let Some(content) = item.get("content").and_then(|x| x.as_array()) {
+                    for blk in content {
+                        let btype = blk.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                        if (itype == "message" || btype == "output_text") && btype != "reasoning_text" {
+                            if let Some(t) = blk.get("text").and_then(|x| x.as_str()) {
+                                parts.push(t.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            text = parts.join("\n");
+        }
+    }
+
+    parse_souvenir(&text, req, now_ts).unwrap_or_else(|| local_souvenir_fallback(req, now_ts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
