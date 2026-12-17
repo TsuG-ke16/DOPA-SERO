@@ -79,12 +79,12 @@ const MAX_FALL_SPEED: f64 = 1800.0;
 const MAX_JUMP_HEIGHT: f64 = 1400.0; // これより高いウィンドウには跳ばない
 const MAX_JUMP_REACH: f64 = 1600.0; // 横にこれより遠いウィンドウには跳ばない
 /// 床にいるとき、次の動きを決めるたびに跳び乗りを試す確率
-const JUMP_CHANCE_FLOOR: f64 = 0.45;
-/// ウィンドウの上にいるとき、ほかのウィンドウへ跳び移る確率
-const JUMP_CHANCE_WINDOW: f64 = 0.15;
+const JUMP_CHANCE_FLOOR: f64 = 0.50;
+/// ウィンドウの上にいるとき、ほかのウィンドウへマリオ風に跳び移る確率
+const JUMP_CHANCE_WINDOW: f64 = 0.55;
 /// 床にこの秒数いたら、乗れるウィンドウがあれば必ず跳ぶ
-const FLOOR_BORED_SEC: f64 = 6.0;
-const JUMP_CLEARANCE: f64 = 40.0; // 着地するふちより、これだけ高く跳び上がる
+const FLOOR_BORED_SEC: f64 = 5.0;
+const JUMP_CLEARANCE: f64 = 64.0; // 着地するふちと出発点の高いほうより、これだけ高く放物線の頂点をとる
 /// 乗っているウィンドウがこれより速く動いたら、しがみつけずに振り落とされる（論理px/秒）
 const SHAKE_OFF_SPEED: f64 = 1500.0;
 /// 1フレームを細かく分けて計算するときの、1回分の最大の秒数。
@@ -602,7 +602,11 @@ impl Pet {
                 let off_left = cx < w.rect.left as f64;
                 let off_right = cx >= w.rect.right as f64;
                 if off_left || off_right {
-                    if self.rng.chance(0.5) {
+                    // マリオ風に、ウィンドウの端から隣のウィンドウへ飛び移れるならジャンプ！
+                    if self.rng.chance(0.75) && self.try_jump(world, t) {
+                        return;
+                    }
+                    if self.rng.chance(0.55) {
                         // 引き返す
                         self.facing = if off_left { 1 } else { -1 };
                         self.x = if off_left {
@@ -682,7 +686,7 @@ impl Pet {
         "乗れる"
     }
 
-    /// 近くの、自分より高いところにあるウィンドウのふちへ跳ぶ。跳べたら true
+    /// 近くの別のウィンドウのふちへマリオ風に放物線ジャンプする（上・同じ高さ・下すべてOK）。跳べたら true
     fn try_jump(&mut self, world: &World, t: &Tuning) -> bool {
         let feet = self.feet();
         let cx = self.center_x();
@@ -697,8 +701,12 @@ impl Pet {
                 continue;
             }
             let rise = feet - w.rect.top as f64;
-            if rise <= 10.0 * t.scale || rise > MAX_JUMP_HEIGHT * t.scale {
-                continue; // 低すぎる（下にある）・高すぎる
+            if rise > MAX_JUMP_HEIGHT * t.scale || rise < -MAX_JUMP_HEIGHT * t.scale {
+                continue; // 遠すぎる高さ差
+            }
+            // 床からは上にあるウィンドウのみ（床より下には跳べない）
+            if current.is_none() && rise <= 10.0 * t.scale {
+                continue;
             }
             let Some(base) = self.landing_x(world, i) else { continue };
             // 着地点を少しばらつかせる（いつも同じ場所に乗らないように）
@@ -719,13 +727,17 @@ impl Pet {
         true
     }
 
-    /// (tx, top) のふちへ放物線で跳ぶ。ふちより JUMP_CLEARANCE だけ高く上がり、ふちまで落ちてくる
+    /// (tx, top) のふちへマリオ風の放物線で跳ぶ。
+    /// 出発点と着地点の高いほうより JUMP_CLEARANCE だけ高く頂点をとるため、上・横・下のどれにも綺麗に弧を描いて着地する。
     fn jump_to(&mut self, tx: f64, top: f64, t: &Tuning) {
         let g = GRAVITY * t.scale;
-        let up = self.feet() - top + JUMP_CLEARANCE * t.scale; // 上がる高さ
-        let vy0 = -(2.0 * g * up).sqrt(); // その高さまで上がる初速
-        let t_up = -vy0 / g; // 一番上までの時間
-        let t_down = (2.0 * JUMP_CLEARANCE * t.scale / g).sqrt(); // ふちまで落ちる時間
+        let clearance = JUMP_CLEARANCE * t.scale;
+        let apex_y = self.feet().min(top) - clearance;
+        let up = (self.feet() - apex_y).max(24.0 * t.scale);
+        let down = (top - apex_y).max(24.0 * t.scale);
+        let vy0 = -(2.0 * g * up).sqrt(); // 頂点まで上がる初速
+        let t_up = -vy0 / g; // 頂点までの時間
+        let t_down = (2.0 * down / g).sqrt(); // 頂点からふちまで落ちる時間
         self.vx = (tx - self.center_x()) / (t_up + t_down);
         self.vy = vy0;
         self.facing = if self.vx >= 0.0 { 1 } else { -1 };
@@ -735,7 +747,7 @@ impl Pet {
     }
 
     /// デバッグの「近くのウィンドウに乗せる」ボタン用。
-    /// 乗れるウィンドウのうちいちばん近いものへ、高い位置なら跳び、低い位置ならふちの少し上に置いて落とす。
+    /// 乗れるウィンドウのうちいちばん近いものへマリオ風の放物線で跳ぶ。
     /// 乗りにいったウィンドウの id を返す。乗れるものがなければ None
     pub fn jump_to_nearest(&mut self, world: &World, t: &Tuning) -> Option<isize> {
         if self.mode == Mode::Dragged {
@@ -759,12 +771,7 @@ impl Pet {
         }
         let (_, i, tx) = best?;
         let top = world.windows[i].rect.top as f64;
-        if feet - top > 10.0 * t.scale {
-            self.jump_to(tx, top, t);
-        } else {
-            // 自分より低いところにある → ふちの少し上に置いて落とす
-            self.place(tx - self.w / 2.0, top - self.h - JUMP_CLEARANCE * t.scale);
-        }
+        self.jump_to(tx, top, t);
         Some(world.windows[i].id)
     }
 
