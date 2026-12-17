@@ -90,13 +90,15 @@ PLAY_APPS = VIDEO_APPS + GAME_APPS + SNS_APPS
 GAMES = ["Minecraft", "Valorant", "Apex", "スプラ", "原神", "テトリス", "マイクラ", "Terraria"]
 TIMES = ["朝", "昼", "夕方", "夜", "深夜"]
 
-# きせかえアイテム（仮の名前。ぜんぶ作り物）。ドパ探検とセロ探検で拾えるものが分かれる。
+# きせかえアイテム（ぜんぶ作り物）。アプリの desktop-tauri/src-tauri/src/explore.rs の ITEMS と同じ名前。
+#   ドパ探検とセロ探検で拾えるものが分かれる。
 #   めずらしいもの（RARE_*）は、ドパ暴走のドパ探検・セロ極みのセロ探検でだけ拾える
-#   頭（ぼうし系）と顔（メガネ系）の2か所に付ける想定。名前は8文字以内（SPEC の数え方と合わせる）
-DOPA_ITEMS = ["ヘッドホン", "ネオンキャップ", "キラキラメガネ", "ハートサングラス"]
-SERO_ITEMS = ["どんぐりぼうし", "花かんむり", "まるメガネ", "葉っぱのおめん"]
-RARE_DOPA_ITEMS = ["ひかる王冠", "星のゴーグル"]
-RARE_SERO_ITEMS = ["雲のぼうし", "月のメガネ"]
+#   頭と顔の2か所に付ける。名前は8文字以内（SPEC の数え方と合わせる）
+#   explore.rs の名前を変えたら、ここも同じに直して作り直す
+DOPA_ITEMS = ["キャップ", "ねこみみ", "サングラス", "ハート"]
+SERO_ITEMS = ["ニット", "リボン", "めがね", "ばんそうこう"]
+RARE_DOPA_ITEMS = ["おうかん", "ほっぺ星"]
+RARE_SERO_ITEMS = ["ふたば", "マスク"]
 ALL_ITEMS = DOPA_ITEMS + SERO_ITEMS + RARE_DOPA_ITEMS + RARE_SERO_ITEMS
 
 # 場面ごとの本数（SPEC.md の表と同じ）
