@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Heart } from "lucide-react";
-import { spriteUrl } from "../api";
+import { PetSprite } from "../pet/PetSprite";
 
 /**
  * 初回起動の「本当にこの子を飼いますか？」画面。
@@ -20,7 +20,7 @@ export function AdoptScreen({ onAdopted }: { onAdopted: () => Promise<void> }) {
   const [phase, setPhase] = useState<"ask" | "yes" | "bye">("ask");
   const [error, setError] = useState<string | null>(null);
 
-  // タマゴの2枚の画像を交互に出す
+  // こどもの2枚の画像を交互に出す
   useEffect(() => {
     const id = setInterval(() => setFrame((f) => (f + 1) % 2), 520);
     return () => clearInterval(id);
@@ -61,14 +61,14 @@ export function AdoptScreen({ onAdopted }: { onAdopted: () => Promise<void> }) {
       <div className="relative w-[500px] max-w-full rounded-[28px] border border-white/15 bg-gradient-to-b from-white/[0.12] to-white/[0.04] px-7 pt-6 pb-5 flex flex-col items-center text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_18px_40px_rgba(0,0,0,0.45)]">
         <div className="pointer-events-none absolute inset-x-6 top-px h-12 rounded-t-[28px] bg-gradient-to-b from-white/[0.10] to-transparent" />
 
-        {/* タマゴ。いいえ のときは傾いて沈んで暗くなる（しょんぼり） */}
+        {/* こども（まんなかの見た目）。いいえ のときは傾いて沈んで暗くなる（しょんぼり） */}
         <div className="relative h-28 w-28 flex items-end justify-center">
           <div className={sad ? "" : "animate-egg-wiggle"}>
-            <img
-              src={spriteUrl("egg", frame)}
-              alt="タマゴ"
-              draggable={false}
-              className="pixelated w-24 h-24 drop-shadow-[0_8px_14px_rgba(0,0,0,0.55)] transition-all duration-700 ease-out"
+            <PetSprite
+              lookId="neutral"
+              frame={frame}
+              alt="こども"
+              className="w-24 h-24 drop-shadow-[0_8px_14px_rgba(0,0,0,0.55)] transition-all duration-700 ease-out"
               style={{
                 transform: sad ? "rotate(-16deg) translateY(10px)" : "none",
                 filter: sad ? "brightness(0.55) saturate(0.6)" : "none",
@@ -114,6 +114,8 @@ export function AdoptScreen({ onAdopted }: { onAdopted: () => Promise<void> }) {
               この子は、前に出ているアプリの名前とウィンドウのタイトル、画面に出ているウィンドウの位置、最後に操作してからの時間を見て育ちます。
               <br />
               ファイルの中身や、打った文字は読みません。
+              <br />
+              探検で持ち帰るきせかえは作り物で、ファイルやフォルダを見たり、さわったりはしません。
               <br />
               AIモード（Adaption のキー）を設定したときだけ、アプリの名前を Adaption に送ります。
             </p>

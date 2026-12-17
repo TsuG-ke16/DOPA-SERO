@@ -1,21 +1,30 @@
+// タスクバーの上に置く、小さい部屋（文字なし）。
+// 部屋をのぞきこむ窓のつもりで、明かり・びんの中身・こどもの見た目だけでようすを見せる。
+//   クリック … 部屋（メインのウィンドウ）を開く / しまう
+//   ドラッグ … 置き場所を動かす
+//   マウスをのせると、右上に小さなボタンが2つ出る（デスクトップのこどもを出す・しまう / アプリをおわる）
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Leaf, PawPrint, Pause, X, Zap } from "lucide-react";
-import { fetchStatus, spriteUrl } from "../api";
+import { PawPrint, X } from "lucide-react";
+import { fetchStatus } from "../api";
 import type { PetStatus } from "../types";
+import { PetSprite } from "../pet/PetSprite";
+import { GlassBox, useLookClock } from "../room/Glass";
+import { ROOM_IMG, SKY, WALL, asLook, dopaJar, glass, roomTint, seroJar } from "../room/theme";
+
+/** 小さい部屋の絵（peek.png）の大きさ */
+const PEEK_W = 256;
+const PEEK_H = 44;
 
 export function TaskbarBar() {
   const [status, setStatus] = useState<PetStatus | null>(null);
-  const [frame, setFrame] = useState(0);
-  const [walkX, setWalkX] = useState(28);
-  const [dir, setDir] = useState<1 | -1>(1);
   const pressRef = useRef<{ x: number; y: number; dragged: boolean } | null>(null);
-  // デスクトップペット（試作）が出ているか
+  // デスクトップペットが出ているか
   const [petOn, setPetOn] = useState(true);
 
   useEffect(() => {
-    // Debugタブの「デスクトップに呼ぶ」でもオンになるので、ときどき読み直して肉球ボタンと合わせる
+    // Debug 画面の「デスクトップに呼ぶ」でもオンになるので、ときどき読み直して肉球ボタンと合わせる
     const read = () =>
       invoke<boolean>("get_desktop_pet")
         .then(setPetOn)
@@ -32,34 +41,11 @@ export function TaskbarBar() {
     return () => clearInterval(id);
   }, []);
 
-  useEffect(() => {
-    const isDopa = status?.alignment === "dopa";
-    const id = setInterval(() => {
-      setFrame((f) => (f + 1) % 2);
-      if (!status || status.paused || status.form_id === "egg") return;
-      setWalkX((prev) => {
-        const speed = isDopa ? 4 : 1.5;
-        let next = prev + dir * speed;
-        if (next >= 62) {
-          setDir(-1);
-          next = 62;
-        } else if (next <= 8) {
-          setDir(1);
-          next = 8;
-        }
-        return next;
-      });
-    }, isDopa ? 140 : 240);
-    return () => clearInterval(id);
-  }, [status?.alignment, status?.paused, status?.form_id, dir]);
-
-  const isDopa = status?.alignment === "dopa";
-  const isSero = status?.alignment === "sero";
-  const borderGrad = isDopa
-    ? "from-pink-500 via-fuchsia-500 to-cyan-400"
-    : isSero
-      ? "from-emerald-400 via-teal-400 to-sky-400"
-      : "from-sky-400 via-indigo-400 to-purple-400";
+  const look = asLook(status?.look_id);
+  const { a, bob } = useLookClock(look);
+  const g = glass(look, a);
+  const [tintMul, tintAdd] = roomTint(look, a);
+  const away = !!status?.explore;
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -78,16 +64,12 @@ export function TaskbarBar() {
   const handleMouseUp = () => {
     const p = pressRef.current;
     pressRef.current = null;
-    if (p && !p.dragged) {
-      invoke("toggle_main_window").catch(() => {});
-    }
+    if (p && !p.dragged) invoke("toggle_main_window").catch(() => {});
   };
 
-  // 肉球ボタン：デスクトップペットを出す・しまう
   const handleTogglePet = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const next = !petOn;
-    invoke<boolean>("set_desktop_pet", { enabled: next })
+    invoke<boolean>("set_desktop_pet", { enabled: !petOn })
       .then(setPetOn)
       .catch(() => {});
   };
@@ -96,6 +78,10 @@ export function TaskbarBar() {
     e.stopPropagation();
     invoke("quit_app").catch(() => {});
   };
+
+  const jarH = (v: number) => Math.min(10, Math.max(2, Math.round((v / 200) * 10)));
+  const dj = dopaJar(look, a);
+  const sj = seroJar(look);
 
   return (
     <div
@@ -106,100 +92,51 @@ export function TaskbarBar() {
         e.preventDefault();
         invoke("toggle_main_window").catch(() => {});
       }}
-      title="クリックで詳細を開閉 / ドラッグで移動"
-      className={`group relative w-full h-full p-[1.5px] rounded-xl bg-gradient-to-r ${borderGrad} cursor-pointer shadow-lg`}
+      title="クリックで部屋を開く・しまう / ドラッグで動かす"
+      className="group w-full h-full cursor-pointer"
     >
-      <button
-        onMouseDown={(e) => e.stopPropagation()}
-        onMouseUp={(e) => e.stopPropagation()}
-        onClick={handleQuit}
-        title="アプリを終了"
-        className="opacity-0 group-hover:opacity-100 absolute -top-0.5 -right-0.5 z-20 w-4 h-4 rounded-full bg-slate-900/90 hover:bg-red-500 text-slate-300 hover:text-white flex items-center justify-center border border-white/20 transition cursor-pointer"
-      >
-        <X className="w-2.5 h-2.5" />
-      </button>
-
-      <button
-        onMouseDown={(e) => e.stopPropagation()}
-        onMouseUp={(e) => e.stopPropagation()}
-        onClick={handleTogglePet}
-        title={petOn ? "デスクトップのキャラをしまう" : "キャラをデスクトップに出す"}
-        className={`opacity-0 group-hover:opacity-100 absolute -top-0.5 right-4 z-20 w-4 h-4 rounded-full border border-white/20 flex items-center justify-center transition cursor-pointer ${
-          petOn
-            ? "bg-sky-500/90 text-white hover:bg-sky-400"
-            : "bg-slate-900/90 text-slate-300 hover:bg-sky-500 hover:text-white"
-        }`}
-      >
-        <PawPrint className="w-2.5 h-2.5" />
-      </button>
-
-      <div className="w-full h-full rounded-[10.5px] bg-[#0b1020]/95 backdrop-blur-md flex items-center overflow-hidden px-2 gap-2.5">
-        {/* Mini walking stage */}
-        <div className="relative w-[96px] h-[38px] rounded-lg overflow-hidden bg-[#120b29] border border-white/10 shrink-0">
-          {isDopa && (
-            <div className="absolute inset-x-0 bottom-0 h-5 synth-grid opacity-70" />
-          )}
-          {isSero && (
-            <div className="absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-emerald-600/60 to-transparent" />
-          )}
+      <GlassBox g={g} radius={17} style={{ width: "100%", height: "100%" }}>
+        <div className="absolute overflow-hidden" style={{ left: 6, top: 4, width: PEEK_W, height: PEEK_H, borderRadius: 12, background: WALL[look] }}>
+          {/* 絵の下にしく層（まどの外、びんの中身）。小さい部屋の絵のその場所はすけている */}
+          <div className="absolute" style={{ left: 18, top: 6, width: 42, height: 22, background: SKY[look] }} />
           {status && (
-            <img
-              src={spriteUrl(status.form_id, frame)}
-              alt={status.name}
-              style={{ left: `${walkX}px` }}
-              className={`pixelated absolute bottom-0.5 w-8 h-8 transition-[left] duration-150 ${
-                dir < 0 && status.form_id !== "egg" ? "-scale-x-100" : ""
-              }`}
-              draggable={false}
-            />
+            <>
+              <div className="absolute" style={{ left: 198, top: 16 - jarH(status.dopa_pt), width: 8, height: jarH(status.dopa_pt), background: dj.bg }} />
+              <div className="absolute" style={{ left: 212, top: 16 - jarH(status.sero_pt), width: 8, height: jarH(status.sero_pt), background: sj.bg }} />
+            </>
           )}
+          <img src={ROOM_IMG.peek} alt="" draggable={false} className="pixelated absolute inset-0" style={{ width: PEEK_W, height: PEEK_H }} />
+          {away && <img src={ROOM_IMG.peekDoor} alt="" draggable={false} className="pixelated absolute inset-0" style={{ width: PEEK_W, height: PEEK_H }} />}
+          <div className="absolute inset-0" style={{ background: tintMul, mixBlendMode: "multiply" }} />
+          {tintAdd !== "none" && <div className="absolute inset-0" style={{ background: tintAdd, mixBlendMode: "screen" }} />}
+          {status && !away && (
+            <PetSprite lookId={look} frame={bob} worn={status.worn} alt="" className="absolute" style={{ left: 140, top: 3, width: 40, height: 40 }} />
+          )}
+          {/* 上のつや */}
+          <div className="absolute left-0 right-0 top-0 pointer-events-none" style={{ height: 14, background: "linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0))" }} />
         </div>
 
-        {/* Right HUD (Points display with SVG icons) */}
-        <div className="flex-1 min-w-0 flex flex-col justify-center gap-1 pr-1">
-          <div className="flex items-center justify-between text-[10px] font-bold tracking-tight">
-            <span className="truncate text-slate-100">
-              {status?.name ?? "接続中..."}
-            </span>
-            <span
-              className={`inline-flex items-center gap-0.5 ${
-                status?.activity === "dopa"
-                  ? "text-pink-400"
-                  : status?.activity === "sero"
-                    ? "text-emerald-400"
-                    : "text-slate-400"
-              }`}
-            >
-              {status?.paused ? (
-                <>
-                  <Pause className="w-2.5 h-2.5" /> PAUSE
-                </>
-              ) : status?.activity === "dopa" ? (
-                <>
-                  <Zap className="w-2.5 h-2.5" /> DOPA
-                </>
-              ) : status?.activity === "sero" ? (
-                <>
-                  <Leaf className="w-2.5 h-2.5" /> SERO
-                </>
-              ) : (
-                "IDLE"
-              )}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-1 text-[10px] font-extrabold">
-            <div className="px-1.5 py-0.5 rounded bg-pink-500/15 border border-pink-400/30 text-pink-300 flex items-center justify-center gap-0.5">
-              <Zap className="w-2.5 h-2.5 shrink-0" />
-              <span>{status?.dopa_pt ?? 0}pt</span>
-            </div>
-            <div className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 flex items-center justify-center gap-0.5">
-              <Leaf className="w-2.5 h-2.5 shrink-0" />
-              <span>{status?.sero_pt ?? 0}pt</span>
-            </div>
-          </div>
-        </div>
-      </div>
+        <button
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          onClick={handleQuit}
+          title="アプリをおわる"
+          className="opacity-0 group-hover:opacity-100 absolute top-0.5 right-0.5 z-20 w-4 h-4 rounded-full bg-[#241c3a]/85 hover:bg-red-500 text-white flex items-center justify-center transition cursor-pointer"
+        >
+          <X className="w-2.5 h-2.5" />
+        </button>
+        <button
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          onClick={handleTogglePet}
+          title={petOn ? "デスクトップのこの子をしまう" : "この子をデスクトップに出す"}
+          className={`opacity-0 group-hover:opacity-100 absolute top-0.5 right-5 z-20 w-4 h-4 rounded-full flex items-center justify-center transition cursor-pointer ${
+            petOn ? "bg-[#e2337d] text-white" : "bg-[#241c3a]/85 text-white hover:bg-[#e2337d]"
+          }`}
+        >
+          <PawPrint className="w-2.5 h-2.5" />
+        </button>
+      </GlassBox>
     </div>
   );
 }
