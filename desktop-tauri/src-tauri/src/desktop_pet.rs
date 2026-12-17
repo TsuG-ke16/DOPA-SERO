@@ -466,17 +466,19 @@ fn show_without_focus(win: &tauri::WebviewWindow) {
 /// 育成の状態から動き方を決める
 fn read_tuning(runtime: &AppRuntime) -> Tuning {
     let g = runtime.inner.lock().unwrap();
-    let form = g.state.get_form();
-    let speed_mult = match form.alignment {
-        "dopa" => 1.8, // ドパ寄りはせかせか
-        "sero" => 0.6, // セロ寄りはのんびり
+    let look = g.state.get_look();
+    let speed_mult = match look.look_id {
+        "dopa_max" => 2.3, // ドパ暴走はとてもせかせか
+        "dopa" => 1.8,     // ドパ寄りはせかせか
+        "sero" => 0.6,     // セロ寄りはのんびり
+        "sero_max" => 0.4, // セロ極みはとてものんびり
         _ => 1.0,
     };
     Tuning {
         scale: 1.0, // 呼び出し側で上書きする
         speed_mult,
-        // たまごは歩けない。一時停止中もじっとしている
-        can_move: form.form_id != "egg" && !g.paused,
+        // 一時停止中と探検中（画面にいない）はじっとしている
+        can_move: !g.paused && g.state.trip.is_none(),
     }
 }
 

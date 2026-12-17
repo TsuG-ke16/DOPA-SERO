@@ -184,7 +184,7 @@ impl Gauges {
     }
 
     /// update と同じだが、allow_drain が false なら減る方向には動かさない（増えるのはそのまま）。
-    /// タマゴ・ベイビーの間や全体オフの間に減ってしまうと、進化した直後やオンにした直後に
+    /// 飼う前や全体オフの間に減ってしまうと、飼った直後やオンにした直後に
     /// いきなりゲージが底で発動してしまうため
     pub fn update_gated(&mut self, activity: &str, dt: f64, mult: f64, allow_drain: bool) {
         let before = *self;
@@ -355,24 +355,25 @@ pub fn parse_settings_input(v: &Value, current: &MischiefSettings) -> Result<(bo
 
 // ───────── セリフ ─────────
 
-/// mischief_lines.json の形：{"forms": {形態のid: {場面: [セリフ…]}}}。"_note" は読み飛ばす
+/// pet_lines.json の形：{"looks": {見た目のid: {場面: [セリフ…]}}}。"_note" は読み飛ばす。
+/// ai-training/export_app_lines.py が ai-training/lines/*.json から作る（学習データと同じセリフ）
 #[derive(Debug, Deserialize)]
 struct LinesFile {
-    forms: HashMap<String, HashMap<String, Vec<String>>>,
+    looks: HashMap<String, HashMap<String, Vec<String>>>,
 }
 
 /// セリフはビルドのときに exe に埋めこむ（ファイルを別に配る必要がないように）
-const LINES_JSON: &str = include_str!("lines/mischief_lines.json");
+const LINES_JSON: &str = include_str!("lines/pet_lines.json");
 
 /// 読みこみは最初の1回だけ（毎回 JSON をパースしないように）
 fn lines() -> &'static HashMap<String, HashMap<String, Vec<String>>> {
     static LINES: OnceLock<HashMap<String, HashMap<String, Vec<String>>>> = OnceLock::new();
     LINES.get_or_init(|| {
-        serde_json::from_str::<LinesFile>(LINES_JSON).map(|f| f.forms).unwrap_or_default()
+        serde_json::from_str::<LinesFile>(LINES_JSON).map(|f| f.looks).unwrap_or_default()
     })
 }
 
-/// その形態にセリフが無いとき（デバッグでセロ形態にドパらせたときなど）の予備
+/// その見た目にセリフが無いとき（デバッグでセロ極みにドパらせたときなど）の予備
 fn fallback_lines(scene: &str) -> &'static [&'static str] {
     match scene {
         "doparu_notice" => &["うずうず…ドパってきた！ちょっとだけ暴れていい？"],
@@ -401,7 +402,7 @@ fn kind_hints(kind: &str) -> &'static [&'static str] {
         // 「じたばた」はタイトルバーの上でじたばたするセリフにも出てくるので、はしに着く動きの目印は「はし」だけ
         "edge_flail" => &["はし"],
         "browser_dive" => &["ブラウザ"],
-        "lie_down" => &["横", "寝そべ", "ごろん", "ごろーん", "ごろり", "おひるね"],
+        "lie_down" => &["横", "寝そべ", "ごろん", "ごろーん", "ごろり", "おひるね", "まるくなる"],
         "slow_talk" => &["ゆっくり", "のろのろ", "ゆるり", "のんびり", "急がない", "急がなく", "のそのそ", "ぼーっと", "……"],
         _ => &[],
     }
@@ -423,9 +424,10 @@ fn kind_excludes(kind: &str, notice: bool) -> &'static [&'static str] {
         };
     }
     match kind {
-        "bounce" => &["ブラウザ", "はし", "寝そべ", "横", "ごろ"],
+        // 「はし」だけだと「はしっちゃう（走る）」まで外れるので、画面のはしを言う「のはし」で見る
+        "bounce" => &["ブラウザ", "のはし", "寝そべ", "横", "ごろ"],
         "edge_flail" => &["ブラウザ", "タイトルバー", "ウィンドウ", "まど", "窓", "寝そべ", "横"],
-        "browser_dive" => &["タイトルバー", "はし", "ウィンドウ", "まど", "窓", "寝そべ", "横"],
+        "browser_dive" => &["タイトルバー", "のはし", "ウィンドウ", "まど", "窓", "寝そべ", "横"],
         "lie_down" => &["深呼吸", "しんこきゅう", "呼吸", "息を", "歩"],
         // slow_talk はその場で座って話すので、寝そべる・隠れるセリフも選ばない
         "slow_talk" => &["深呼吸", "しんこきゅう", "呼吸", "息を", "ごろ", "横", "寝そべ", "おひるね", "隠"],
@@ -447,7 +449,7 @@ pub fn display_app(label: &str) -> String {
     t.chars().take(20).collect()
 }
 
-/// 形態 form_id の場面 scene のセリフを1つ選び、{app} と {game} を置きかえる。
+/// 見た目 form_id の場面 scene のセリフを1つ選び、{app} と {game} を置きかえる。
 /// アプリ名が空なら {app} を含むセリフは選ばない（全部含むなら「それ」と言いかえる）。ゲーム名も同じ
 pub fn pick_line(
     form_id: &str,
@@ -491,6 +493,21 @@ pub fn pick_line(
     let app_text = if app.is_empty() { "それ" } else { app };
     let game_text = if game.is_empty() { "ゲーム" } else { game };
     line.replace("{app}", app_text).replace("{game}", game_text)
+}
+
+/// 見た目 look_id の場面 scene のふだんのセリフを1つ選び、{app}・{item}・{game} を置きかえる。
+/// 場面のセリフが無ければ None。アプリ名が空なら {app} を含むセリフは選ばない
+pub fn pick_look_line(look_id: &str, scene: &str, app: &str, item: &str, rng: &mut dyn FnMut() -> f64) -> Option<String> {
+    let all = lines().get(look_id).and_then(|m| m.get(scene)).filter(|v| !v.is_empty())?;
+    let pool: Vec<&String> = all
+        .iter()
+        .filter(|l| !(app.is_empty() && l.contains("{app}")) && !(item.is_empty() && l.contains("{item}")) && !l.contains("{game}"))
+        .collect();
+    let pool: Vec<&String> = if pool.is_empty() { all.iter().collect() } else { pool };
+    let line = pool[pick_index(pool.len(), rng)];
+    let app_text = if app.is_empty() { "それ" } else { app };
+    let item_text = if item.is_empty() { "おみやげ" } else { item };
+    Some(line.replace("{app}", app_text).replace("{item}", item_text).replace("{game}", "ゲーム"))
 }
 
 // ───────── 吹き出し ─────────
@@ -589,7 +606,7 @@ struct Active {
     phase_until: f64,
     /// 行動のセリフを消す時刻（slow_talk は None で、最後まで出しておく）
     line_until: Option<f64>,
-    /// 始めたときの形態・アプリ名・ゲーム（あとでボタンが押されたときのセリフや起動に使う）
+    /// 始めたときの見た目・アプリ名・ゲーム（あとでボタンが押されたときのセリフや起動に使う）
     form_id: String,
     app: String,
     game: Option<GameEntry>,
@@ -603,9 +620,9 @@ pub struct TickCtx<'a> {
     pub dt: f64,
     /// "sero" | "dopa" | "neutral" | "idle"
     pub activity: &'a str,
+    /// 今の見た目の id（"dopa_max" など）
     pub form_id: &'a str,
-    pub stage: u8,
-    /// 形態の向き "sero" | "dopa" | "neutral"
+    /// 見た目の向き "sero" | "dopa" | "neutral"
     pub alignment: &'a str,
     pub adopted: bool,
     /// ドパる・セロる全体のオン/オフ
@@ -738,13 +755,13 @@ impl MischiefEngine {
 
     /// 2秒ごとに呼ぶ。ゲージを動かし、進行中なら次の段階へ、そうでなければ始めるか決める
     pub fn tick(&mut self, ctx: &TickCtx, gauges: &mut Gauges, rng: &mut dyn FnMut() -> f64) -> Output {
-        // 減らすのは「飼っていて・全体オンで・stage 2 以上」のときだけ（発動できる状態のときだけ）
-        let allow_drain = ctx.adopted && ctx.enabled && ctx.stage >= 2;
+        // 減らすのは「飼っていて・全体オンで」のときだけ（発動できる状態のときだけ）
+        let allow_drain = ctx.adopted && ctx.enabled;
         gauges.update_gated(ctx.activity, ctx.dt, ctx.settings.freq_mult(), allow_drain);
 
         if self.active.is_some() {
             // 途中でも、じゃましてはいけない状況になったら静かにやめる
-            if !ctx.adopted || !ctx.enabled || ctx.stage < 2 || !ctx.pet_visible || ctx.fullscreen || ctx.meeting {
+            if !ctx.adopted || !ctx.enabled || !ctx.pet_visible || ctx.fullscreen || ctx.meeting {
                 return self.abort(ctx.now);
             }
             return self.advance(ctx.now, gauges, rng);
@@ -779,7 +796,7 @@ impl MischiefEngine {
 
     /// 始めてよい状況なら、どちらの側かを返す（確率はまだ振らない）
     fn should_start(&mut self, ctx: &TickCtx, gauges: &Gauges) -> Option<Side> {
-        if !ctx.adopted || !ctx.enabled || ctx.stage < 2 || !ctx.pet_visible || ctx.fullscreen || ctx.meeting {
+        if !ctx.adopted || !ctx.enabled || !ctx.pet_visible || ctx.fullscreen || ctx.meeting {
             return None;
         }
         if ctx.input_idle_sec < INPUT_IDLE_SEC {
@@ -838,13 +855,10 @@ impl MischiefEngine {
     }
 
     /// デバッグ用：条件・ゲージ・確率・クールダウンを無視して、今すぐ始める。
-    /// ただし「飼っている」「stage 2 以上」は必要。ゲーム未登録で game_invite なら案内だけ出す
+    /// ただし「飼っている」は必要。ゲーム未登録で game_invite なら案内だけ出す
     pub fn force_start(&mut self, kind: &str, ctx: &TickCtx, rng: &mut dyn FnMut() -> f64) -> Result<Output, String> {
         if !ctx.adopted {
             return Err("まだ飼っていません".into());
-        }
-        if ctx.stage < 2 {
-            return Err("タマゴ・ベイビーのうちはドパる・セロるしません".into());
         }
         let Some(info) = find_kind(kind) else {
             return Err(format!("知らない種類です: {kind}"));
@@ -1096,7 +1110,6 @@ mod tests {
         now: f64,
         activity: &'static str,
         form_id: &'static str,
-        stage: u8,
         alignment: &'static str,
         adopted: bool,
         enabled: bool,
@@ -1114,8 +1127,7 @@ mod tests {
                 settings: MischiefSettings::default(),
                 now: 1000.0,
                 activity: "sero",
-                form_id: "teen_dopa",
-                stage: 3,
+                form_id: "dopa",
                 alignment: "dopa",
                 adopted: true,
                 enabled: true,
@@ -1133,7 +1145,6 @@ mod tests {
                 dt: 2.0,
                 activity: self.activity,
                 form_id: self.form_id,
-                stage: self.stage,
                 alignment: self.alignment,
                 adopted: self.adopted,
                 enabled: self.enabled,
@@ -1272,8 +1283,6 @@ mod tests {
 
     #[test]
     fn じゃましてはいけないときは始まらない() {
-        assert_no_start(|e| e.stage = 1, "ベイビー");
-        assert_no_start(|e| e.stage = 0, "タマゴ");
         assert_no_start(|e| e.adopted = false, "まだ飼っていない");
         assert_no_start(|e| e.enabled = false, "オフ");
         assert_no_start(|e| e.pet_visible = false, "ペットが出ていない");
@@ -1458,9 +1467,9 @@ mod tests {
     }
 
     #[test]
-    fn まんなかの形態は低いゲージの側でちょっかいを出す() {
+    fn まんなかの見た目は低いゲージの側でちょっかいを出す() {
         let mut e = Env::new();
-        e.form_id = "teen_neutral";
+        e.form_id = "neutral";
         e.alignment = "neutral";
         e.activity = "idle";
         let mut eng = MischiefEngine::new();
@@ -1525,7 +1534,7 @@ mod tests {
     #[test]
     fn slow_talkは最後までのろのろ話す() {
         let mut e = Env::new();
-        e.form_id = "teen_sero";
+        e.form_id = "sero";
         e.alignment = "sero";
         e.activity = "idle";
         e.settings.kinds = KINDS.iter().map(|k| (k.id.to_string(), k.id == "slow_talk")).collect();
@@ -1631,7 +1640,7 @@ mod tests {
     #[test]
     fn 深呼吸のするを押すとすーはーを2回して落ち着く() {
         let mut e = Env::new();
-        e.form_id = "final_sero";
+        e.form_id = "sero_max";
         e.alignment = "sero";
         e.activity = "idle";
         e.settings.kinds = KINDS.iter().map(|k| (k.id.to_string(), k.id == "breathing")).collect();
@@ -1672,7 +1681,7 @@ mod tests {
     #[test]
     fn 深呼吸のあとでは数えない() {
         let mut e = Env::new();
-        e.form_id = "final_sero";
+        e.form_id = "sero_max";
         e.alignment = "sero";
         e.activity = "idle";
         e.settings.kinds = KINDS.iter().map(|k| (k.id.to_string(), k.id == "breathing")).collect();
@@ -1764,11 +1773,7 @@ mod tests {
         assert!(r.is_ok());
         assert!(eng.is_active());
         assert_eq!(eng.active.as_ref().unwrap().side, Side::Seroru);
-        // stage 1 は不可
-        e.stage = 1;
         let mut eng = MischiefEngine::new();
-        assert!(eng.force_start("bounce", &e.ctx(), &mut fixed(0.0)).is_err());
-        e.stage = 3;
         e.adopted = false;
         assert!(eng.force_start("bounce", &e.ctx(), &mut fixed(0.0)).is_err());
         e.adopted = true;
@@ -1888,13 +1893,13 @@ mod tests {
         // 乱数で {app} 入りのセリフを選ばせる：全候補を回して、置きかえ忘れが無いか見る
         for i in 0..20 {
             let r = i as f64 / 20.0;
-            let line = pick_line("teen_dopa", "doparu_notice", "bounce", "Code", "", &mut fixed(r));
+            let line = pick_line("dopa", "doparu_notice", "bounce", "Code", "", &mut fixed(r));
             assert!(!line.contains("{app}"), "{line}");
         }
         // {app} 入りのセリフが少なくとも1本は選ばれ、"Code" に置きかわっていること。
         // JSON の特定のセリフと完全一致で比べると、セリフを直しただけでテストが壊れるので、形だけ見る
         let with_app = (0..20)
-            .map(|i| pick_line("teen_dopa", "doparu_notice", "bounce", "Code", "", &mut fixed(i as f64 / 20.0)))
+            .map(|i| pick_line("dopa", "doparu_notice", "bounce", "Code", "", &mut fixed(i as f64 / 20.0)))
             .filter(|l| l.contains("Code"))
             .count();
         assert!(with_app > 0, "{{app}} 入りのセリフが一度も選ばれなかった");
@@ -1906,7 +1911,7 @@ mod tests {
     fn アプリ名が空なら_app_入りのセリフは選ばない() {
         for i in 0..50 {
             let r = i as f64 / 50.0;
-            let line = pick_line("teen_dopa", "doparu_notice", "bounce", "", "", &mut fixed(r));
+            let line = pick_line("dopa", "doparu_notice", "bounce", "", "", &mut fixed(r));
             assert!(!line.contains("{app}") && !line.contains("それ"), "{line}");
         }
     }
@@ -1922,33 +1927,37 @@ mod tests {
     fn ゲーム名の置きかえ() {
         for i in 0..20 {
             let r = i as f64 / 20.0;
-            let line = pick_line("final_dopa", "game_invite", "game_invite", "", "マイクラ", &mut fixed(r));
+            let line = pick_line("dopa_max", "game_invite", "game_invite", "", "マイクラ", &mut fixed(r));
             assert!(!line.contains("{game}"), "{line}");
         }
-        let line = pick_line("final_dopa", "game_invite", "game_invite", "", "マイクラ", &mut fixed(0.0));
+        let line = pick_line("dopa_max", "game_invite", "game_invite", "", "マイクラ", &mut fixed(0.0));
         assert_eq!(line, "汝よ、マイクラで共に戦わぬか？");
     }
 
     #[test]
-    fn セリフのjsonが読めて全形態に必要な場面がある() {
+    fn セリフのjsonが読めて全部の見た目に必要な場面がある() {
         let l = lines();
-        assert!(!l.is_empty(), "mischief_lines.json が読めない");
+        assert!(!l.is_empty(), "pet_lines.json が読めない");
         let doparu = ["doparu_notice", "doparu_action", "doparu_satisfied", "game_invite", "game_declined", "game_accepted"];
         let seroru = ["seroru_notice", "seroru_action", "seroru_calmed"];
-        // state.rs の FORMS の stage>=2 と同じ並び（このファイルは crate:: を使えないので書き写す）
-        let forms = [
-            ("child_sero", "sero"),
-            ("child_neutral", "neutral"),
-            ("child_dopa", "dopa"),
-            ("teen_sero", "sero"),
-            ("teen_neutral", "neutral"),
-            ("teen_dopa", "dopa"),
-            ("final_sero", "sero"),
-            ("final_neutral", "neutral"),
-            ("final_dopa", "dopa"),
-        ];
+        // look.rs の LOOKS と同じ並び（このファイルは crate:: を使えないので書き写す）
+        let forms = [("dopa_max", "dopa"), ("dopa", "dopa"), ("neutral", "neutral"), ("sero", "sero"), ("sero_max", "sero")];
+        let common = ["launch", "working", "playing", "away", "explore_dopa_go", "explore_sero_go", "explore_back", "dressup"];
         for (fid, align) in forms {
             let m = l.get(fid).unwrap_or_else(|| panic!("{fid} が無い"));
+            for s in common {
+                assert!(m.get(s).is_some_and(|v| !v.is_empty()), "{fid} に {s} が無い");
+            }
+            // 見た目が変わったときのセリフ：端の見た目には、そこへ向かう側のセリフだけあればよい
+            if fid != "sero_max" {
+                assert!(m.get("look_to_dopa").is_some_and(|v| !v.is_empty()), "{fid} に look_to_dopa が無い");
+            }
+            if fid != "dopa_max" {
+                assert!(m.get("look_to_sero").is_some_and(|v| !v.is_empty()), "{fid} に look_to_sero が無い");
+            }
+            if fid.ends_with("_max") {
+                assert!(m.get("explore_rare").is_some_and(|v| !v.is_empty()), "{fid} に explore_rare が無い");
+            }
             if align != "sero" {
                 for s in doparu {
                     assert!(m.get(s).is_some_and(|v| !v.is_empty()), "{fid} に {s} が無い");
@@ -1959,9 +1968,9 @@ mod tests {
                     assert!(m.get(s).is_some_and(|v| !v.is_empty()), "{fid} に {s} が無い");
                 }
             }
-            // ゲームのお誘いは {game} 以外の置きかえ記号を使わない
+            // 置きかえ記号は {app}・{game}・{item} だけ
             for v in m.values().flatten() {
-                let rest = v.replace("{app}", "").replace("{game}", "");
+                let rest = v.replace("{app}", "").replace("{game}", "").replace("{item}", "");
                 assert!(!rest.contains('{'), "{fid}: 知らない置きかえ記号 {v}");
             }
         }
@@ -1975,8 +1984,9 @@ mod tests {
     fn 行動のセリフは動きに合うものを選ぶ() {
         for i in 0..10 {
             let r = i as f64 / 10.0;
-            let line = pick_line("teen_dopa", "doparu_action", "bounce", "", "", &mut fixed(r));
-            assert!(line.contains("タイトルバー"), "{line}");
+            let line = pick_line("dopa", "doparu_action", "bounce", "", "", &mut fixed(r));
+            assert!(kind_hints("bounce").iter().any(|h| line.contains(h)), "{line}");
+            assert!(!line.contains("ブラウザ"), "{line}");
         }
     }
 
@@ -2017,7 +2027,7 @@ mod tests {
         assert_eq!(eng.act(), Some("edge_flail"));
 
         let mut e = Env::new();
-        e.form_id = "teen_sero";
+        e.form_id = "sero";
         e.alignment = "sero";
         let mut eng = MischiefEngine::new();
         let mut g = empty_gauges();
@@ -2028,7 +2038,7 @@ mod tests {
     #[test]
     fn 深呼吸のお誘いに30秒答えなければ静かに終わる() {
         let mut e = Env::new();
-        e.form_id = "final_sero";
+        e.form_id = "sero_max";
         e.alignment = "sero";
         let mut eng = MischiefEngine::new();
         let mut g = Gauges { shigeki: 100.0, ochitsuki: 0.0 };
@@ -2070,8 +2080,8 @@ mod tests {
     }
 
     #[test]
-    fn 途中で飼うのをやめたりstageが下がったら止まる() {
-        for change in [(|e: &mut Env| e.adopted = false) as fn(&mut Env), |e: &mut Env| e.stage = 1, |e: &mut Env| e.stage = 0] {
+    fn 途中で飼うのをやめたり探検に出たら止まる() {
+        for change in [(|e: &mut Env| e.adopted = false) as fn(&mut Env), |e: &mut Env| e.pet_visible = false] {
             let mut e = Env::new();
             let mut eng = MischiefEngine::new();
             let mut g = empty_gauges();
@@ -2171,11 +2181,9 @@ mod tests {
     }
 
     #[test]
-    fn タマゴのときや全体オフのときはゲージが減らない() {
+    fn 飼っていないときや全体オフのときはゲージが減らない() {
         for change in [
-            (|e: &mut Env| e.stage = 0) as fn(&mut Env),
-            |e: &mut Env| e.stage = 1,
-            |e: &mut Env| e.enabled = false,
+            (|e: &mut Env| e.enabled = false) as fn(&mut Env),
             |e: &mut Env| e.adopted = false,
         ] {
             let mut e = Env::new();
@@ -2213,8 +2221,8 @@ mod tests {
 
     #[test]
     fn セリフは動きとずれない() {
-        let forms_doparu = ["child_neutral", "child_dopa", "teen_neutral", "teen_dopa", "final_neutral", "final_dopa"];
-        let forms_seroru = ["child_sero", "child_neutral", "teen_sero", "teen_neutral", "final_sero", "final_neutral"];
+        let forms_doparu = ["dopa_max", "dopa", "neutral"];
+        let forms_seroru = ["neutral", "sero", "sero_max"];
         let all = |f: &str, scene: &str, kind: &str| -> Vec<String> {
             (0..40).map(|i| pick_line(f, scene, kind, "Code", "", &mut fixed(i as f64 / 40.0))).collect()
         };
@@ -2225,7 +2233,7 @@ mod tests {
         }
         for f in forms_seroru {
             for l in all(f, "seroru_action", "lie_down") {
-                assert!(["横", "寝そべ", "ごろん", "ごろーん", "ごろり", "おひるね"].iter().any(|h| l.contains(h)), "{f} lie_down: {l}");
+                assert!(kind_hints("lie_down").iter().any(|h| l.contains(h)), "{f} lie_down: {l}");
             }
             for kind in ["slow_talk", "lie_down"] {
                 for l in all(f, "seroru_action", kind) {
@@ -2243,6 +2251,49 @@ mod tests {
             }
         }
         // 寝そべるときは、まどの予告も選ばれうる（除外しすぎていない）
-        assert!(all("child_sero", "seroru_notice", "lie_down").iter().any(|l| l.contains("まどのうえ")));
+        assert!(all("sero", "seroru_notice", "lie_down").iter().any(|l| l.contains("まどのうえ")));
+    }
+
+    #[test]
+    fn ふだんのセリフは見た目ごとに選べてitemを置きかえる() {
+        for look in ["dopa_max", "dopa", "neutral", "sero", "sero_max"] {
+            for i in 0..20 {
+                let l = pick_look_line(look, "explore_back", "", "ヘッドホン", &mut fixed(i as f64 / 20.0)).unwrap();
+                assert!(!l.contains('{'), "{look}: {l}");
+            }
+            // アプリ名が無いときは {app} を含むセリフをよける（全部含むなら「それ」）
+            for i in 0..20 {
+                let l = pick_look_line(look, "working", "", "", &mut fixed(i as f64 / 20.0)).unwrap();
+                assert!(!l.contains("{app}"), "{look}: {l}");
+            }
+        }
+        assert!(pick_look_line("dopa_max", "look_to_sero_nope", "", "", &mut fixed(0.0)).is_none());
+        assert!(pick_look_line("nope", "launch", "", "", &mut fixed(0.0)).is_none());
+    }
+
+    #[test]
+    fn どの見た目にも動きに合う行動のセリフがある() {
+        // 目印に合うセリフが1つも無いと、ずれたセリフに戻ってしまうので、データの側を見張る
+        let doparu = [("dopa_max", ["bounce", "edge_flail", "browser_dive"]), ("dopa", ["bounce", "edge_flail", "browser_dive"]), ("neutral", ["bounce", "edge_flail", "browser_dive"])];
+        for (look, kinds) in doparu {
+            for kind in kinds {
+                let v = &lines()[look]["doparu_action"];
+                let ex = kind_excludes(kind, false);
+                assert!(
+                    v.iter().any(|l| !ex.iter().any(|w| l.contains(w)) && kind_hints(kind).iter().any(|h| l.contains(h))),
+                    "{look} {kind} に合うセリフが無い"
+                );
+            }
+        }
+        for look in ["neutral", "sero", "sero_max"] {
+            for kind in ["lie_down", "slow_talk"] {
+                let v = &lines()[look]["seroru_action"];
+                let ex = kind_excludes(kind, false);
+                assert!(
+                    v.iter().any(|l| !ex.iter().any(|w| l.contains(w)) && kind_hints(kind).iter().any(|h| l.contains(h))),
+                    "{look} {kind} に合うセリフが無い"
+                );
+            }
+        }
     }
 }

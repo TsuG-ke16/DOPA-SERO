@@ -2,7 +2,9 @@
 
 mod adaption;
 mod desktop_pet;
+mod explore;
 mod local_api;
+mod look;
 mod mischief;
 mod pet_sim;
 mod state;
@@ -26,7 +28,9 @@ use crate::desktop_pet::DesktopPetCtl;
 use crate::mischief::{
     is_meeting_app, is_windows_abs_path, parse_settings_input, validate_game, GameEntry, MischiefEngine, TickCtx,
 };
-use crate::state::{classify_window, resolve_data_dir, Classification, PetState, FORMS, REASON_OWN_WINDOW};
+use crate::explore::{EXPLORE_COST_PT, EXPLORE_TRIP_SEC, ITEMS};
+use crate::look::LOOKS;
+use crate::state::{classify_window, resolve_data_dir, Classification, LookChange, PetState, TripResult, REASON_OWN_WINDOW};
 use crate::updater::{check_latest_release, download_and_install, UpdateInfo};
 use crate::win32::{get_active_window_info, is_browser_process};
 
@@ -47,8 +51,29 @@ pub struct RuntimeInner {
     /// ドパる・セロるの進行役（吹き出し・デスクトップの動きもここが持つ）
     pub mischief: MischiefEngine,
     pub recent_dialogues: Vec<String>,
+    /// いちばん最近に見た目が変わったときの、前の見た目の名前（Adaption に渡す）
+    pub prev_look_name: String,
     pub last_adaption_ts: Instant,
     pub update_info: UpdateInfo,
+}
+
+/// いまの UNIX 秒（探検の帰る時刻に使う。アプリを閉じても続くように、起動からの秒数ではなくこちら）
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// セリフを出す（ロックを持っている人用）。直近のセリフも覚えておく（Adaption に同じことを言わせないため）
+fn say(g: &mut RuntimeInner, text: String, accent: String) {
+    g.current_dialogue = text.clone();
+    g.dialogue_accent = accent;
+    g.dialogue_seq += 1;
+    g.recent_dialogues.push(text);
+    if g.recent_dialogues.len() > 5 {
+        g.recent_dialogues.remove(0);
+    }
 }
 
 pub struct AppRuntime {
@@ -74,8 +99,8 @@ impl AppRuntime {
         // ここでは .env だけで作る。設定ファイルは setup で init_settings_dir が読む
         let adaption_cfg = AdaptionConfig::load_env(&data_dir);
         let state = PetState::load(&save_path);
-        let init_dialogue = state.pick_dialogue("neutral");
-        let init_accent = state.get_form().accent_color.to_string();
+        let init_dialogue = state.pick_dialogue("launch", "").unwrap_or_else(|| "のんびりやってこー。".into());
+        let init_accent = state.get_look().accent_color.to_string();
 
         Arc::new(Self {
             inner: Mutex::new(RuntimeInner {
@@ -100,6 +125,7 @@ impl AppRuntime {
                 yt_cmd_action: String::new(),
                 mischief: MischiefEngine::new(),
                 recent_dialogues: Vec::new(),
+                prev_look_name: String::new(),
                 last_adaption_ts: Instant::now() - Duration::from_secs(60),
                 update_info: UpdateInfo::default(),
             }),
@@ -119,14 +145,13 @@ impl AppRuntime {
 
     pub fn set_dialogue(&self, text: String, accent: Option<String>) {
         let mut g = self.inner.lock().unwrap();
-        let acc = accent.unwrap_or_else(|| g.state.get_form().accent_color.to_string());
-        g.current_dialogue = text.clone();
-        g.dialogue_accent = acc;
-        g.dialogue_seq += 1;
-        g.recent_dialogues.push(text);
-        if g.recent_dialogues.len() > 5 {
-            g.recent_dialogues.remove(0);
-        }
+        let acc = accent.unwrap_or_else(|| g.state.get_look().accent_color.to_string());
+        say(&mut g, text, acc);
+    }
+
+    /// Adaption の設定がオンか（オフのときにふだんのセリフを Adaption の予備のセリフで上書きしないために見る）
+    pub fn adaption_enabled(&self) -> bool {
+        self.adaption_cfg.read().map(|c| c.enabled()).unwrap_or(false)
     }
 
     pub fn spawn_adaption(self: &Arc<Self>, event_context: &str, force: bool) {
@@ -137,12 +162,13 @@ impl AppRuntime {
                 return;
             }
             g.last_adaption_ts = now;
-            let form = g.state.get_form();
+            let look = g.state.get_look();
             AdaptionObservation {
                 activity: g.last_result.activity.clone(),
-                form_name: form.name.to_string(),
-                alignment: form.alignment.to_string(),
-                balance: g.state.balance,
+                look_name: look.name.to_string(),
+                prev_look_name: if event_context == "look_changed" { g.prev_look_name.clone() } else { String::new() },
+                alignment: look.alignment.to_string(),
+                dopa_level: g.state.dopa_level.round().clamp(0.0, 100.0) as u8,
                 current_app: g.last_app_label.clone(),
                 previous_app: g.prev_app_label.clone(),
                 top_apps: g.state.get_top_apps(6),
@@ -180,7 +206,7 @@ impl AppRuntime {
                 let acc = if advice.dialogue.starts_with("😏") {
                     "#818CF8".to_string()
                 } else {
-                    g.state.get_form().accent_color.to_string()
+                    g.state.get_look().accent_color.to_string()
                 };
                 g.current_dialogue = advice.dialogue.clone();
                 g.dialogue_accent = acc;
@@ -212,22 +238,46 @@ impl AppRuntime {
             )
         };
         let g = self.inner.lock().unwrap();
-        let form = g.state.get_form();
-        let (evo_ratio, evo_rem) = g.state.get_next_stage_progress();
-        let dopa_pct = ((100.0 - g.state.balance) / 2.0).clamp(0.0, 100.0).round() as i64;
-        let sero_pct = 100 - dopa_pct;
-        let all_forms: Vec<Value> = FORMS
+        let look = g.state.get_look();
+        let level = g.state.dopa_level.round().clamp(0.0, 100.0) as i64;
+        // 見た目の図鑑。seen は一度でもなった見た目
+        let looks: Vec<Value> = LOOKS
             .iter()
-            .map(|f| {
+            .map(|l| {
                 json!({
-                    "form_id": f.form_id,
-                    "name": f.name,
-                    "stage": f.stage,
-                    "alignment": f.alignment,
-                    "accent_color": f.accent_color,
+                    "look_id": l.look_id,
+                    "name": l.name,
+                    "title": l.title,
+                    "alignment": l.alignment,
+                    "min": l.min,
+                    "max": l.max,
+                    "accent_color": l.accent_color,
+                    "seen": g.state.unlocked_forms.iter().any(|u| u == l.look_id),
                 })
             })
             .collect();
+        // きせかえのアイテム。持っていないもののなまえも見せる（何が拾えるか分かるように）
+        let items: Vec<Value> = ITEMS
+            .iter()
+            .map(|it| {
+                json!({
+                    "id": it.id,
+                    "name": it.name,
+                    "slot": it.slot,
+                    "side": it.side,
+                    "rare": it.rare,
+                    "owned": g.state.items_owned.iter().any(|o| o == it.id),
+                })
+            })
+            .collect();
+        let explore = g.state.trip.as_ref().map(|t| {
+            json!({
+                "side": t.side,
+                "remaining_sec": t.remaining(unix_now()),
+                "total_sec": t.return_at.saturating_sub(t.started_at),
+                "rare_ok": t.rare_ok,
+            })
+        });
         let top_apps: Vec<Value> = g
             .state
             .get_top_apps(5)
@@ -236,25 +286,24 @@ impl AppRuntime {
             .collect();
 
         json!({
-            "form_id": form.form_id,
-            "name": form.name,
-            "title": form.title,
-            "description": form.description,
-            "alignment": form.alignment,
-            "stage": form.stage,
-            "accent_color": form.accent_color,
+            "look_id": look.look_id,
+            "name": look.name,
+            "title": look.title,
+            "description": look.description,
+            "alignment": look.alignment,
+            "accent_color": look.accent_color,
+            "dopa_level": level,
             "balance": (g.state.balance * 100.0).round() / 100.0,
             "dopa_pt": g.state.dopa_pt(),
             "sero_pt": g.state.sero_pt(),
             "dopa_sec_mod": g.state.dopa_sec_mod(),
             "sero_sec_mod": g.state.sero_sec_mod(),
-            "total_pt": g.state.total_pt(),
-            "point_diff": g.state.point_diff(),
-            "required_diff": g.state.required_diff_for_stage(),
-            "dopa_pct": dopa_pct,
-            "sero_pct": sero_pct,
-            "evo_ratio": (evo_ratio * 10000.0).round() / 10000.0,
-            "evo_remaining": evo_rem,
+            "looks": looks,
+            "items": items,
+            "worn": {"head": g.state.worn_head, "face": g.state.worn_face},
+            "explore": explore,
+            "explore_cost": EXPLORE_COST_PT,
+            "explore_trip_sec": EXPLORE_TRIP_SEC,
             "activity": g.last_result.activity,
             "process_name": g.last_result.process_name,
             "window_title": g.last_result.window_title.chars().take(48).collect::<String>(),
@@ -267,8 +316,6 @@ impl AppRuntime {
             "dialogue_seq": g.dialogue_seq,
             "persona_title": g.state.persona_title,
             "hobbies": g.state.hobbies,
-            "unlocked_forms": g.state.unlocked_forms,
-            "all_forms": all_forms,
             "top_apps": top_apps,
             "today_sero_sec": g.state.today_sero_sec as u64,
             "today_dopa_sec": g.state.today_dopa_sec as u64,
@@ -394,42 +441,103 @@ impl AppRuntime {
                 );
                 json!({"ok": true, "frenemy_enabled": enabled})
             }
-            "debug_set_form" => {
-                let fid = data.get("form_id").and_then(|x| x.as_str()).unwrap_or("egg");
-                let name = {
+            "explore_start" => {
+                let side = data.get("side").and_then(|x| x.as_str()).unwrap_or("");
+                let now = self.now_sec();
+                let res = {
                     let mut g = self.inner.lock().unwrap();
-                    let f = g.state.set_form_debug(fid);
+                    let r = g.state.start_trip(side, unix_now()).map(|_| ());
+                    if r.is_ok() {
+                        // 出かけるので、途中のドパる・セロるは片づける（吹き出しが残らないように）
+                        g.mischief.abort(now);
+                        let p = g.save_path.clone();
+                        g.state.save(&p);
+                    }
+                    r
+                };
+                match res {
+                    Ok(()) => {
+                        let scene = if side == "dopa" { "explore_dopa_go" } else { "explore_sero_go" };
+                        let line = self.look_line(scene, "").unwrap_or_else(|| "いってきまーす！".into());
+                        self.set_dialogue(line, None);
+                        json!({"ok": true})
+                    }
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            }
+            "wear_item" => {
+                let id = data.get("item_id").and_then(|x| x.as_str()).unwrap_or("");
+                let res = {
+                    let mut g = self.inner.lock().unwrap();
+                    let r = g.state.wear(id).map(|it| it.name);
+                    if r.is_ok() {
+                        let p = g.save_path.clone();
+                        g.state.save(&p);
+                    }
+                    r
+                };
+                match res {
+                    Ok(name) => {
+                        let line = self.look_line("dressup", name).unwrap_or_else(|| format!("{name}、にあう？"));
+                        self.set_dialogue(line, None);
+                        json!({"ok": true})
+                    }
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            }
+            "take_off" => {
+                let slot = data.get("slot").and_then(|x| x.as_str()).unwrap_or("");
+                if slot != "head" && slot != "face" {
+                    return json!({"ok": false, "error": "そのばしょには何もつけられません"});
+                }
+                let mut g = self.inner.lock().unwrap();
+                g.state.take_off(slot);
+                let p = g.save_path.clone();
+                g.state.save(&p);
+                json!({"ok": true})
+            }
+            "debug_set_level" => {
+                let level = data.get("level").and_then(|x| x.as_f64()).unwrap_or(50.0).clamp(0.0, 100.0);
+                let change = {
+                    let mut g = self.inner.lock().unwrap();
+                    let c = g.state.set_level_debug(level);
                     let p = g.save_path.clone();
                     g.state.save(&p);
-                    f.name
+                    c
                 };
-                self.set_dialogue(format!("🛠 デバッグ変身！「{name}」になったよ！"), None);
+                match change {
+                    Some(c) => self.on_look_change(c),
+                    None => self.set_dialogue(format!("🛠 ドパの数値を {level:.0} にしたよ"), None),
+                }
+                json!({"ok": true})
+            }
+            "debug_finish_trip" => {
+                let result = {
+                    let mut g = self.inner.lock().unwrap();
+                    let mut rng = rand::rng();
+                    let r = g.state.finish_trip_now(&mut || rng.random::<f64>());
+                    let p = g.save_path.clone();
+                    g.state.save(&p);
+                    r
+                };
+                match result {
+                    Some(r) => self.on_trip_back(r),
+                    None => self.set_dialogue("🛠 いまは探検に出ていないよ".into(), None),
+                }
                 json!({"ok": true})
             }
             "debug_add_points" => {
                 let kind = data.get("kind").and_then(|x| x.as_str()).unwrap_or("dopa");
                 let pts = data.get("points").and_then(|x| x.as_i64()).unwrap_or(1);
-                let form_name = {
+                {
                     let mut g = self.inner.lock().unwrap();
-                    let f = g.state.add_debug_points(kind, pts);
+                    g.state.add_debug_points(kind, pts);
                     let p = g.save_path.clone();
                     g.state.save(&p);
-                    f.name
-                };
-                let label = if kind == "sero" { "🌿 セロ" } else { "⚡ ドパ" };
-                self.set_dialogue(format!("🛠 {label} +{pts} pt！（現在：{form_name}）"), None);
-                json!({"ok": true})
-            }
-            "debug_set_balance" => {
-                let bal = data.get("balance").and_then(|x| x.as_f64()).unwrap_or(0.0).clamp(-100.0, 100.0);
-                let mut g = self.inner.lock().unwrap();
-                g.state.balance = bal;
-                if g.state.total_xp < 200.0 {
-                    g.state.total_xp = 1000.0;
                 }
-                let p = g.save_path.clone();
-                g.state.save(&p);
-                json!({"ok": true, "balance": bal})
+                let label = if kind == "sero" { "🌿 セロ" } else { "⚡ ドパ" };
+                self.set_dialogue(format!("🛠 {label} {pts:+} pt！"), None);
+                json!({"ok": true})
             }
             "yt_command" => {
                 let cmd = data.get("command").and_then(|x| x.as_str()).unwrap_or("");
@@ -467,11 +575,49 @@ impl AppRuntime {
                     let p = g.save_path.clone();
                     g.state.save(&p);
                 }
-                self.set_dialogue("タマゴに戻ったよ！次はどんなガキに育つかな？".into(), None);
+                self.set_dialogue("はじめからやり直したよ。またよろしくね！".into(), None);
                 json!({"ok": true})
             }
             _ => json!({"ok": false, "error": "unknown_action"}),
         }
+    }
+
+    /// いまの見た目で、場面 scene のセリフを1つ選ぶ
+    fn look_line(&self, scene: &str, item: &str) -> Option<String> {
+        let g = self.inner.lock().unwrap();
+        g.state.pick_line(scene, "", item)
+    }
+
+    /// 見た目が変わったときに呼ぶ。新しい見た目の「〜に変わった」セリフを出し、
+    /// Adaption がオンなら前の見た目も渡して一言を考えてもらう
+    fn on_look_change(self: &Arc<Self>, c: LookChange) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.prev_look_name = c.prev.name.to_string();
+            let scene = look::change_scene(c.prev.look_id, c.next.look_id);
+            let line = g
+                .state
+                .pick_line(scene, "", "")
+                .unwrap_or_else(|| format!("…あれ？「{}」になったみたい", c.next.name));
+            say(&mut g, line, c.next.accent_color.to_string());
+        }
+        if self.adaption_enabled() {
+            self.spawn_adaption("look_changed", true);
+        }
+    }
+
+    /// 探検から帰ってきたときに呼ぶ。拾ったアイテムの名前を入れたセリフを出す
+    fn on_trip_back(&self, r: TripResult) {
+        let mut g = self.inner.lock().unwrap();
+        let scene = if r.item.rare { "explore_rare" } else { "explore_back" };
+        let line = g
+            .state
+            .pick_line(scene, "", r.item.name)
+            .or_else(|| g.state.pick_line("explore_back", "", r.item.name))
+            .unwrap_or_else(|| format!("ただいま！{}みつけたよ", r.item.name));
+        let line = if r.new_item { line } else { format!("{line}（もう持ってたやつだった）") };
+        let acc = g.state.get_look().accent_color.to_string();
+        say(&mut g, line, acc);
     }
 
     /// setup から1回だけ呼ぶ。設定フォルダを決め、旧保存先（exe の隣）からの移行をしてから
@@ -532,7 +678,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
         let now_sec = runtime.now_sec();
 
         // 前のウィンドウを読む前に確かめる：まだ飼っていない（同意の前）・一時停止中なら何も観察しない
-        {
+        let paused_back: Option<Option<TripResult>> = {
             let mut g = runtime.inner.lock().unwrap();
             if !g.state.adopted {
                 continue;
@@ -542,14 +688,31 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 if g.mischief.is_active() {
                     g.mischief.abort(now_sec);
                 }
-                continue;
+                // 一時停止中でも、探検の時刻が来たら帰ってくる（「あと 0:00」のまま止まらないように）
+                let mut rng = rand::rng();
+                let back = g.state.finish_trip_if_due(unix_now(), &mut || rng.random::<f64>());
+                if back.is_some() {
+                    let p = g.save_path.clone();
+                    g.state.save(&p);
+                }
+                Some(back)
+            } else {
+                None
             }
+        };
+        if let Some(back) = paused_back {
+            if let Some(r) = back {
+                runtime.on_trip_back(r);
+            }
+            continue;
         }
 
         let info = get_active_window_info();
         let res = classify_window(&info);
 
         let mut trigger_adapt: Option<(&'static str, bool)> = None;
+        let look_change: Option<LookChange>;
+        let trip_back: Option<TripResult>;
 
         {
             let mut g = runtime.inner.lock().unwrap();
@@ -578,21 +741,42 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 g.last_app_label = new_label;
             }
 
-            let (form, evolved) = g.state.apply_activity(&res.activity, dt, &res.process_name, &res.reason);
+            let changed = g.state.apply_activity(&res.activity, dt, &res.process_name, &res.reason);
+            // 探検から帰る時刻なら、アイテムを拾って帰ってくる（アプリを閉じている間に時刻が来ていても、ここで帰る）
+            {
+                let mut rng = rand::rng();
+                trip_back = g.state.finish_trip_if_due(unix_now(), &mut || rng.random::<f64>());
+            }
+            if trip_back.is_some() {
+                let p = g.save_path.clone();
+                g.state.save(&p);
+            }
             dialogue_ticks += 1;
+            let look = g.state.get_look();
 
-            if evolved {
-                g.current_dialogue = format!("✨「{}」に進化した！！", form.name);
-                g.dialogue_accent = form.accent_color.to_string();
-                g.dialogue_seq += 1;
-                trigger_adapt = Some(("evolved", true));
+            // 探検中（と帰ってきたその回）は見た目の変化を口にしない。見た目と図鑑は state の中で変わっている。
+            // 前の見た目だけは覚えておき、あとで Adaption に渡せるようにする
+            let away = g.state.trip.is_some() || trip_back.is_some();
+            look_change = if away {
+                if let Some(c) = &changed {
+                    g.prev_look_name = c.prev.name.to_string();
+                }
+                None
+            } else {
+                changed
+            };
+            if look_change.is_some() || trip_back.is_some() {
+                // セリフはロックを外してから出す（下の on_look_change / on_trip_back）
+                dialogue_ticks = 0;
+            } else if g.state.trip.is_some() {
+                // 探検中は画面にいないので、ふだんのひとことは言わない
             } else if app_switched && (res.activity == "sero" || res.activity == "dopa") {
                 trigger_adapt = Some(("app_switched", false));
             } else if dialogue_ticks >= 8 {
                 dialogue_ticks = 0;
-                g.current_dialogue = g.state.pick_dialogue(&res.activity);
-                g.dialogue_accent = form.accent_color.to_string();
-                g.dialogue_seq += 1;
+                if let Some(line) = g.state.pick_dialogue(&res.activity, &current_app) {
+                    say(&mut g, line, look.accent_color.to_string());
+                }
             }
 
             if now.duration_since(last_save) >= Duration::from_secs(20) {
@@ -600,7 +784,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 g.state.save(&p);
                 last_save = now;
                 let mut rng = rand::rng();
-                if trigger_adapt.is_none() {
+                if trigger_adapt.is_none() && g.state.trip.is_none() {
                     let ctx = if res.activity == "dopa" && rng.random::<f64>() < 0.35 {
                         "reishou"
                     } else {
@@ -630,12 +814,12 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 now: now_sec,
                 dt,
                 activity: &res.activity,
-                form_id: form.form_id,
-                stage: form.stage,
-                alignment: form.alignment,
+                form_id: look.look_id,
+                alignment: look.alignment,
                 adopted: g.state.adopted,
                 enabled: g.state.frenemy_enabled,
-                pet_visible: pet_ctl.shown.load(SeqCst),
+                // 探検中は画面にいないので、ドパる・セロるもしない
+                pet_visible: pet_ctl.shown.load(SeqCst) && g.state.trip.is_none(),
                 fullscreen: pet_ctl.fullscreen.load(SeqCst),
                 input_idle_sec: info.idle_seconds,
                 meeting: is_meeting_app(&res.process_name, &res.window_title),
@@ -660,6 +844,12 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
             }
         }
 
+        if let Some(c) = look_change {
+            runtime.on_look_change(c);
+        }
+        if let Some(r) = trip_back {
+            runtime.on_trip_back(r);
+        }
         if let Some((ctx, force)) = trigger_adapt {
             runtime.spawn_adaption(ctx, force);
         }
@@ -883,9 +1073,12 @@ fn debug_mischief(
         g.state.gauges.drain();
         return Ok(());
     }
+    if g.state.trip.is_some() {
+        return Err("いまは探検に出かけています".into());
+    }
     // ペットが出ていないと次の見回りで止まってしまうので、デバッグのときは出しておく
     ctl.enabled.store(true, SeqCst);
-    let form = g.state.get_form();
+    let look = g.state.get_look();
     let settings = g.state.mischief.clone();
     let app_label = g.last_app_label.clone();
     let activity = g.last_result.activity.clone();
@@ -893,9 +1086,8 @@ fn debug_mischief(
         now,
         dt: 0.0,
         activity: &activity,
-        form_id: form.form_id,
-        stage: form.stage,
-        alignment: form.alignment,
+        form_id: look.look_id,
+        alignment: look.alignment,
         adopted: g.state.adopted,
         enabled: true,
         pet_visible: true,

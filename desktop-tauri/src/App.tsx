@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  Backpack,
   BarChart3,
   BookOpen,
   Brain,
@@ -25,19 +26,21 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  Scale,
   SkipForward,
   Sparkles,
   Trash2,
   Wrench,
   Zap,
 } from "lucide-react";
-import { fetchStatus, formatDuration, sendAction, spriteUrl } from "./api";
+import { fetchStatus, formatDuration, sendAction } from "./api";
 import type { AdaptionModelSource, AdaptionSummary, PetStatus } from "./types";
 import { AdoptScreen } from "./components/AdoptScreen";
 import { MISCHIEF_KINDS, MischiefSettings } from "./components/MischiefSettings";
+import { ExploreTab } from "./components/ExploreTab";
+import { PetSprite } from "./pet/PetSprite";
+import { LEVEL_ZONES } from "./pet/art";
 
-type TabId = "stage" | "stats" | "settings" | "debug";
+type TabId = "stage" | "explore" | "stats" | "settings" | "debug";
 
 export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
@@ -156,9 +159,6 @@ export default function App() {
       ? { text: "SERO MODE", cls: "bg-emerald-500/20 text-emerald-300 border-emerald-400/40" }
       : { text: "NEUTRAL", cls: "bg-sky-500/20 text-sky-300 border-sky-400/40" };
 
-  const evoPct = Math.round((status?.evo_ratio ?? 0) * 100);
-  const diff = status?.point_diff ?? 0;
-  const reqDiff = status?.required_diff ?? 2;
 
   return (
     <div className={`w-full h-full p-[1.5px] rounded-2xl bg-gradient-to-br ${frameGrad} shadow-2xl`}>
@@ -171,12 +171,7 @@ export default function App() {
         >
           <div data-tauri-drag-region className="flex items-center gap-2.5">
             {status && (
-              <img
-                src={spriteUrl(status.form_id, 0)}
-                alt=""
-                className="pixelated w-6 h-6 rounded"
-                draggable={false}
-              />
+              <PetSprite lookId={status.look_id} worn={status.worn} className="w-6 h-6" small />
             )}
             <span data-tauri-drag-region className="font-extrabold tracking-wide text-sm text-white">
               DOPA vs SERO
@@ -198,6 +193,7 @@ export default function App() {
             {(
               [
                 ["stage", "Stage"],
+                ["explore", "たんけん"],
                 ["stats", "Stats & Dex"],
                 ["settings", "設定"],
                 ...(debugUnlocked ? ([["debug", "Debug"]] as [TabId, string][]) : []),
@@ -291,7 +287,7 @@ export default function App() {
                 }`}
               >
                 <div className="absolute top-3 left-3 z-10 px-3 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/15 text-xs font-bold text-slate-100">
-                  {status.name} • Stage {status.stage}
+                  {status.name} • ドパ {status.dopa_level}
                 </div>
 
                 <div className="absolute top-3 right-3 z-10 px-2.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/10 text-[10px] font-bold">
@@ -332,14 +328,23 @@ export default function App() {
                 )}
 
                 <div className="relative z-10 flex flex-col items-center mt-8">
-                  <img
-                    src={spriteUrl(status.form_id, frame)}
-                    alt={status.name}
-                    className={`pixelated w-36 h-36 drop-shadow-[0_10px_18px_rgba(0,0,0,0.6)] ${
-                      isDopa ? "animate-bounce-dopa" : "animate-float-slow"
-                    }`}
-                    draggable={false}
-                  />
+                  {status.explore ? (
+                    // 探検中は出かけているので、るすの札だけ出す
+                    <div className="w-36 h-36 flex flex-col items-center justify-center gap-1 text-slate-200">
+                      <Backpack className="w-12 h-12 animate-float-slow" />
+                      <span className="text-xs font-bold">たんけん中…</span>
+                    </div>
+                  ) : (
+                    <PetSprite
+                      lookId={status.look_id}
+                      frame={frame}
+                      worn={status.worn}
+                      alt={status.name}
+                      className={`w-36 h-36 drop-shadow-[0_10px_18px_rgba(0,0,0,0.6)] ${
+                        isDopa ? "animate-bounce-dopa" : "animate-float-slow"
+                      }`}
+                    />
+                  )}
                   <div className="w-24 h-3 rounded-full bg-black/45 blur-[2px] -mt-2" />
                 </div>
 
@@ -426,47 +431,10 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="mt-1.5 px-2.5 py-1 rounded-md bg-slate-900/70 border border-white/10 text-[10px] font-semibold text-slate-300 flex items-center justify-center gap-1.5">
-                      {Math.abs(diff) < reqDiff ? (
-                        <>
-                          <Scale className="w-3 h-3 text-sky-400" />
-                          <span>差 {Math.abs(diff)} pt（差 {reqDiff} pt 未満 → ふつう／バランス系）</span>
-                        </>
-                      ) : diff > 0 ? (
-                        <>
-                          <Leaf className="w-3 h-3 text-emerald-400" />
-                          <span>セロが +{diff} pt リード中（セロ系ルート）</span>
-                        </>
-                      ) : (
-                        <>
-                          <Zap className="w-3 h-3 text-pink-400" />
-                          <span>ドパが +{Math.abs(diff)} pt リード中（ドパ系ルート）</span>
-                        </>
-                      )}
-                    </div>
                   </div>
 
-                  {/* Evolution Progress */}
-                  <div className="mb-2">
-                    <div className="flex items-center justify-between text-[11px] mb-1">
-                      <span className="font-bold text-slate-300 tracking-wide">EVOLUTION PROGRESS</span>
-                      <span className="font-bold text-slate-200">{evoPct}%</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        style={{ width: `${evoPct}%` }}
-                        className={`h-full rounded-full transition-all duration-500 bg-gradient-to-r ${
-                          isDopa ? "from-pink-500 to-amber-300" : "from-emerald-400 to-cyan-400"
-                        }`}
-                      />
-                    </div>
-                    <div className="text-[10px] text-slate-400 mt-1 flex justify-between">
-                      <span>{status.evo_remaining}</span>
-                      <span className="truncate max-w-[160px] text-slate-500">
-                        {status.process_name || "監視待機中"}
-                      </span>
-                    </div>
-                  </div>
+                  {/* ドパの数値のメーター（5つの見た目のさかい目つき） */}
+                  <DopaMeter level={status.dopa_level} lookId={status.look_id} processName={status.process_name} />
 
                   {/* 4 Quick Action Buttons */}
                   {/* ドパる・セロるのボタンは文字が長いので、少し広くしている */}
@@ -524,45 +492,43 @@ export default function App() {
                 </div>
               </div>
             </div>
+          ) : tab === "explore" ? (
+            /* === たんけん・きせかえ === */
+            <ExploreTab status={status} frame={frame} onChanged={refreshStatus} />
           ) : tab === "stats" ? (
             /* === STATS & ENCYCLOPEDIA TAB === */
             <div className="grid grid-cols-12 gap-4 h-full">
               <div className="col-span-7 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-bold text-slate-200 inline-flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-cyan-400" /> 進化図鑑
+                    <BookOpen className="w-3.5 h-3.5 text-cyan-400" /> 見た目図鑑
                   </span>
                   <span className="text-[11px] font-bold text-cyan-300">
-                    {status.unlocked_forms.length} / {status.all_forms.length} 解放
+                    {status.looks.filter((l) => l.seen).length} / {status.looks.length} 発見
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-2 flex-1">
-                  {status.all_forms.map((f) => {
-                    const open = status.unlocked_forms.includes(f.form_id);
-                    return (
-                      <div
-                        key={f.form_id}
-                        style={{ borderColor: open ? `${f.accent_color}66` : "rgba(255,255,255,0.08)" }}
-                        className={`rounded-lg border p-1.5 flex flex-col items-center justify-center ${
-                          open ? "bg-slate-800/70" : "bg-slate-950/60"
-                        }`}
-                      >
-                        <img
-                          src={spriteUrl(f.form_id, 0)}
-                          alt={f.name}
-                          className={`pixelated w-9 h-9 ${open ? "" : "brightness-0 opacity-35"}`}
-                          draggable={false}
-                        />
-                        <span
-                          className={`text-[9px] mt-1 truncate max-w-full ${
-                            open ? "text-slate-100 font-bold" : "text-slate-500"
-                          }`}
-                        >
-                          {open ? f.name : "？？？"}
-                        </span>
-                      </div>
-                    );
-                  })}
+                <div className="grid grid-cols-5 gap-2 flex-1">
+                  {status.looks.map((l) => (
+                    <div
+                      key={l.look_id}
+                      style={{ borderColor: l.seen ? `${l.accent_color}66` : "rgba(255,255,255,0.08)" }}
+                      className={`rounded-lg border p-1.5 flex flex-col items-center justify-center ${
+                        l.seen ? "bg-slate-800/70" : "bg-slate-950/60"
+                      } ${l.look_id === status.look_id ? "ring-1 ring-white/40" : ""}`}
+                    >
+                      <PetSprite
+                        lookId={l.look_id}
+                        className={`w-11 h-11 ${l.seen ? "" : "brightness-0 opacity-35"}`}
+                        small
+                      />
+                      <span className={`text-[10px] mt-1 truncate max-w-full ${l.seen ? "text-slate-100 font-bold" : "text-slate-500"}`}>
+                        {l.seen ? l.name : "？？？"}
+                      </span>
+                      <span className="text-[9px] text-slate-400">
+                        ドパ {l.min}〜{l.max}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
 
@@ -631,7 +597,7 @@ export default function App() {
                   <div className="flex items-center justify-between mb-2">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
                       <Wrench className="w-3.5 h-3.5 text-cyan-400" />
-                      形態の即変身
+                      ドパの数値を変える
                     </div>
                     <button
                       onClick={() => {
@@ -643,32 +609,26 @@ export default function App() {
                       Debugを隠す
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5 mb-3">
-                    <button
-                      onClick={() => runAction("debug_set_form", { form_id: "teen_sero" })}
-                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-emerald-600/80 hover:bg-emerald-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
-                    >
-                      <Leaf className="w-3.5 h-3.5" /> セロガキ
-                    </button>
-                    <button
-                      onClick={() => runAction("debug_set_form", { form_id: "teen_dopa" })}
-                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-pink-600/80 hover:bg-pink-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
-                    >
-                      <Zap className="w-3.5 h-3.5" /> ドパガキ
-                    </button>
-                    <button
-                      onClick={() => runAction("debug_set_form", { form_id: "final_sero" })}
-                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-teal-600/80 hover:bg-teal-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" /> 悟りセロガキ
-                    </button>
-                    <button
-                      onClick={() => runAction("debug_set_form", { form_id: "final_dopa" })}
-                      className="py-1.5 px-2 rounded-lg text-xs font-bold text-white bg-fuchsia-600/80 hover:bg-fuchsia-500 transition cursor-pointer inline-flex items-center justify-center gap-1"
-                    >
-                      <Flame className="w-3.5 h-3.5" /> 限界ドパガキ
-                    </button>
+                  {/* 5つの見た目に1回で行けるように、それぞれのまんなかあたりの数値にする */}
+                  <div className="grid grid-cols-5 gap-1.5 mb-1.5">
+                    {status.looks.map((l) => (
+                      <button
+                        key={l.look_id}
+                        onClick={() => runAction("debug_set_level", { level: Math.round((l.min + l.max) / 2) })}
+                        style={{ backgroundColor: `${l.accent_color}cc` }}
+                        className="py-1.5 px-1 rounded-lg text-[10px] font-bold text-white hover:brightness-110 transition cursor-pointer"
+                      >
+                        {l.name}
+                      </button>
+                    ))}
                   </div>
+                  <button
+                    onClick={() => runAction("debug_finish_trip")}
+                    disabled={!status.explore}
+                    className="w-full mb-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-white/10 cursor-pointer inline-flex items-center justify-center gap-1"
+                  >
+                    <FastForward className="w-3.5 h-3.5" /> 探検からすぐ帰ってこさせる
+                  </button>
 
                   <div className="text-[11px] text-slate-400 mb-1.5 flex items-center gap-2">
                     <span>ポイント加算テスト:</span>
@@ -1054,6 +1014,41 @@ function SettingsTab({ status, onSaved }: { status: PetStatus; onSaved: () => Pr
 
       {/* mischief が無い（古いバックエンド）ときは出さない */}
       {status.mischief && <MischiefSettings status={status} onSaved={onSaved} />}
+    </div>
+  );
+}
+
+/** ドパの数値のメーター。5つの見た目のさかい目を色で分けて、いまの位置に印をつける */
+function DopaMeter({ level, lookId, processName }: { level: number; lookId: string; processName: string }) {
+  const pos = Math.min(100, Math.max(0, level));
+  return (
+    <div className="mb-2">
+      <div className="flex items-center justify-between text-[11px] mb-1">
+        <span className="font-bold text-slate-300 tracking-wide inline-flex items-center gap-1">
+          <Leaf className="w-3 h-3 text-emerald-400" /> セロ
+        </span>
+        <span className="font-bold text-slate-200">ドパの数値 {level}</span>
+        <span className="font-bold text-slate-300 tracking-wide inline-flex items-center gap-1">
+          ドパ <Zap className="w-3 h-3 text-pink-400" />
+        </span>
+      </div>
+      <div className="relative h-2.5 rounded-full overflow-hidden flex bg-slate-800">
+        {LEVEL_ZONES.map((z) => (
+          <div
+            key={z.id}
+            style={{ width: `${Math.min(z.max + 1, 100) - z.min}%`, backgroundColor: z.color }}
+            className={`h-full ${z.id === lookId ? "opacity-100" : "opacity-35"}`}
+          />
+        ))}
+        <div
+          className="absolute top-0 bottom-0 w-1 rounded-full bg-white shadow-[0_0_6px_white] transition-all duration-500"
+          style={{ left: `calc(${pos}% - 2px)` }}
+        />
+      </div>
+      <div className="text-[10px] text-slate-400 mt-1 flex justify-between">
+        <span>見ている画面で少しずつ動きます</span>
+        <span className="truncate max-w-[160px] text-slate-500">{processName || "監視待機中"}</span>
+      </div>
     </div>
   );
 }

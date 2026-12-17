@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Leaf, PawPrint, Pause, X, Zap } from "lucide-react";
-import { fetchStatus, spriteUrl } from "../api";
+import { fetchStatus } from "../api";
+import { PetSprite } from "../pet/PetSprite";
 import type { PetStatus } from "../types";
 
 export function TaskbarBar() {
@@ -32,11 +33,13 @@ export function TaskbarBar() {
     return () => clearInterval(id);
   }, []);
 
+  // 探検中かどうか（status.explore は毎回新しいオブジェクトになるので、true/false にしてから見張る）
+  const exploring = !!status?.explore;
   useEffect(() => {
     const isDopa = status?.alignment === "dopa";
     const id = setInterval(() => {
       setFrame((f) => (f + 1) % 2);
-      if (!status || status.paused || status.form_id === "egg") return;
+      if (!status || status.paused || exploring) return;
       setWalkX((prev) => {
         const speed = isDopa ? 4 : 1.5;
         let next = prev + dir * speed;
@@ -51,7 +54,7 @@ export function TaskbarBar() {
       });
     }, isDopa ? 140 : 240);
     return () => clearInterval(id);
-  }, [status?.alignment, status?.paused, status?.form_id, dir]);
+  }, [status?.alignment, status?.paused, exploring, dir]);
 
   const isDopa = status?.alignment === "dopa";
   const isSero = status?.alignment === "sero";
@@ -142,15 +145,20 @@ export function TaskbarBar() {
           {isSero && (
             <div className="absolute inset-x-0 bottom-0 h-3 bg-gradient-to-t from-emerald-600/60 to-transparent" />
           )}
-          {status && (
-            <img
-              src={spriteUrl(status.form_id, frame)}
+          {status && status.explore && (
+            <span className="absolute inset-0 flex items-center justify-center text-[10px] font-bold text-slate-300">
+              たんけん中…
+            </span>
+          )}
+          {status && !status.explore && (
+            <PetSprite
+              lookId={status.look_id}
+              frame={frame}
+              worn={status.worn}
               alt={status.name}
+              small
               style={{ left: `${walkX}px` }}
-              className={`pixelated absolute bottom-0.5 w-8 h-8 transition-[left] duration-150 ${
-                dir < 0 && status.form_id !== "egg" ? "-scale-x-100" : ""
-              }`}
-              draggable={false}
+              className={`absolute bottom-0.5 w-8 h-8 transition-[left] duration-150 ${dir < 0 ? "-scale-x-100" : ""}`}
             />
           )}
         </div>

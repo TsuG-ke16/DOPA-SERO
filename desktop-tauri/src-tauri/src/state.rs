@@ -1,4 +1,6 @@
-//! Pet growth state, activity classification, evolution forms, and JSON persistence.
+//! こどもの状態（ドパの数値・見た目・ポイント・探検・きせかえ）、活動の判定、JSON への保存。
+//!
+//! 見た目の決め方は look.rs、探検とアイテムは explore.rs にある（どちらも OS に関係なくテストできる）。
 
 use std::collections::HashMap;
 use std::fs;
@@ -7,125 +9,10 @@ use std::path::{Path, PathBuf};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::mischief::{Gauges, MischiefSettings};
+use crate::explore::{self, ItemInfo, Trip, EXPLORE_COST_PT};
+use crate::look::{self, LookInfo, LEVEL_START};
+use crate::mischief::{self, Gauges, MischiefSettings};
 use crate::win32::WindowInfo;
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FormInfo {
-    pub form_id: &'static str,
-    pub name: &'static str,
-    pub title: &'static str,
-    pub stage: u8,
-    pub alignment: &'static str,
-    pub accent_color: &'static str,
-    pub description: &'static str,
-}
-
-pub const FORMS: &[FormInfo] = &[
-    FormInfo {
-        form_id: "egg",
-        name: "なぞのタマゴ",
-        title: "Stage 0 / 孵化待ち",
-        stage: 0,
-        alignment: "neutral",
-        accent_color: "#F59E0B",
-        description: "PCの使い方に反応してピクピク動いているタマゴ。",
-    },
-    FormInfo {
-        form_id: "baby",
-        name: "ベイビーガキ",
-        title: "Stage 1 / 幼年期",
-        stage: 1,
-        alignment: "neutral",
-        accent_color: "#38BDF8",
-        description: "生まれたばかり。これからのPC生活で性格が決まる。",
-    },
-    FormInfo {
-        form_id: "child_sero",
-        name: "プチ・セロガキ",
-        title: "Stage 2 / セロトニン芽生え",
-        stage: 2,
-        alignment: "sero",
-        accent_color: "#10B981",
-        description: "頭に小さな若葉が生えた。落ち着いて調べものが好き。",
-    },
-    FormInfo {
-        form_id: "child_neutral",
-        name: "ふつうガキ",
-        title: "Stage 2 / 成長期",
-        stage: 2,
-        alignment: "neutral",
-        accent_color: "#F59E0B",
-        description: "まだどっちにも転びそう。油断するとすぐ動画を見始める。",
-    },
-    FormInfo {
-        form_id: "child_dopa",
-        name: "プチ・ドパガキ",
-        title: "Stage 2 / ドーパミン覚醒",
-        stage: 2,
-        alignment: "dopa",
-        accent_color: "#EC4899",
-        description: "目がちょっとギラついてきた。ショート動画を欲している。",
-    },
-    FormInfo {
-        form_id: "teen_sero",
-        name: "セロガキ",
-        title: "Stage 3 / 穏やか集中体",
-        stage: 3,
-        alignment: "sero",
-        accent_color: "#059669",
-        description: "エディターと検索で育った健全なガキ。心が穏やか。",
-    },
-    FormInfo {
-        form_id: "teen_neutral",
-        name: "バランスガキ",
-        title: "Stage 3 / ほどほど体",
-        stage: 3,
-        alignment: "neutral",
-        accent_color: "#6366F1",
-        description: "作業も息抜きもほどほどにこなす器用なガキ。",
-    },
-    FormInfo {
-        form_id: "teen_dopa",
-        name: "ドパガキ",
-        title: "Stage 3 / 脳汁ドバドバ体",
-        stage: 3,
-        alignment: "dopa",
-        accent_color: "#D946EF",
-        description: "ヘッドホン装備＆目がぐるぐる。強い刺激がないと耐えられない！",
-    },
-    FormInfo {
-        form_id: "final_sero",
-        name: "悟りセロガキ",
-        title: "Stage 4 / セロトニン仙人",
-        stage: 4,
-        alignment: "sero",
-        accent_color: "#0D9488",
-        description: "後光が差す究極のセロガキ。深い集中と平安の境地に達した。",
-    },
-    FormInfo {
-        form_id: "final_neutral",
-        name: "調和のガキ",
-        title: "Stage 4 / ワークライフ達人",
-        stage: 4,
-        alignment: "neutral",
-        accent_color: "#4F46E5",
-        description: "労働と娯楽の黄金比を体得したバランスの化身。",
-    },
-    FormInfo {
-        form_id: "final_dopa",
-        name: "限界ドパガキ",
-        title: "Stage 4 / 超覚醒ゲーミング体",
-        stage: 4,
-        alignment: "dopa",
-        accent_color: "#FF1E8E",
-        description: "全身からネオン雷がほとばしる究極のドパガキ。2倍速でも遅い！",
-    },
-];
-
-pub fn find_form(id: &str) -> &'static FormInfo {
-    FORMS.iter().find(|f| f.form_id == id).unwrap_or(&FORMS[0])
-}
 
 const DOPA_PROCESSES: &[&str] = &[
     "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "valorant.exe",
@@ -264,16 +151,23 @@ pub fn classify_window(info: &WindowInfo) -> Classification {
     }
 }
 
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PetState {
-    pub sero_points: f64,      // total sero seconds accumulated
-    pub dopa_points: f64,      // total dopa seconds accumulated
-    pub balance: f64,          // kept for backwards compatibility (-100..100 derived from pt diff)
+    /// ためたセロ・ドパの秒数（60秒 = 1pt）。探検に使うと減る
+    pub sero_points: f64,
+    pub dopa_points: f64,
+    /// 昔の保存データとの互換のため残している（今は 100 - ドパの数値×2。プラスならセロ寄り）
+    pub balance: f64,
     pub total_xp: f64,
     pub today_sero_sec: f64,
     pub today_dopa_sec: f64,
     pub today_neutral_sec: f64,
+    /// ドパの数値 0〜100（50 がまんなか）。この数値で見た目が5段階に変わる（look.rs）
+    pub dopa_level: f64,
+    /// いまの見た目の id（dopa_max / dopa / neutral / sero / sero_max）
+    pub look: String,
     /// ドパる・セロる全体のオン/オフ（保存データの互換のため、昔の「フレネミー」の名前のまま）
     pub frenemy_enabled: bool,
     /// ドパる・セロるした回数（同じく名前は昔のまま）
@@ -289,7 +183,15 @@ pub struct PetState {
     pub persona_title: String,
     pub hobbies: Vec<String>,
     pub frenemy_line: String,
+    /// これまでになった見た目の id（図鑑に使う。名前は昔の「解放した形態」のまま）
     pub unlocked_forms: Vec<String>,
+    /// 拾ったきせかえアイテムの id（拾った順）
+    pub items_owned: Vec<String>,
+    /// いま着ているアイテムの id（頭・顔に1つずつ）
+    pub worn_head: Option<String>,
+    pub worn_face: Option<String>,
+    /// 探検に出かけている最中なら、その中身
+    pub trip: Option<Trip>,
 }
 
 impl Default for PetState {
@@ -302,6 +204,8 @@ impl Default for PetState {
             today_sero_sec: 0.0,
             today_dopa_sec: 0.0,
             today_neutral_sec: 0.0,
+            dopa_level: LEVEL_START,
+            look: "neutral".into(),
             frenemy_enabled: true,
             frenemy_count: 0,
             adopted: false,
@@ -311,13 +215,27 @@ impl Default for PetState {
             persona_title: String::new(),
             hobbies: Vec::new(),
             frenemy_line: String::new(),
-            unlocked_forms: vec!["egg".into()],
+            unlocked_forms: vec!["neutral".into()],
+            items_owned: Vec::new(),
+            worn_head: None,
+            worn_face: None,
+            trip: None,
         }
     }
 }
 
-// Evolution thresholds in total points (1 point = 60 seconds of Sero or Dopa activity)
-const STAGE_PT_THRESHOLDS: [u64; 5] = [0, 1, 5, 15, 45];
+/// 見た目が変わったときの知らせ（lib.rs がセリフを出すのに使う）
+pub struct LookChange {
+    pub prev: &'static LookInfo,
+    pub next: &'static LookInfo,
+}
+
+/// 探検から帰ってきたときの知らせ
+pub struct TripResult {
+    pub item: &'static ItemInfo,
+    /// 初めて拾ったものか（もう持っていたものなら false）
+    pub new_item: bool,
+}
 
 impl PetState {
     pub fn load(path: &Path) -> Self {
@@ -325,15 +243,52 @@ impl PetState {
             return Self::default();
         };
         let mut st: Self = serde_json::from_str(&raw).unwrap_or_default();
-        st.sero_points = st.sero_points.max(0.0);
-        st.dopa_points = st.dopa_points.max(0.0);
-        st.total_xp = st.sero_points + st.dopa_points;
-        st.sync_balance_from_points();
-        let curr = st.get_form().form_id.to_string();
-        if !st.unlocked_forms.contains(&curr) {
-            st.unlocked_forms.push(curr);
-        }
+        st.normalize();
         st
+    }
+
+    /// 読みこんだ値をととのえる（昔の保存データ・手で書きかえたデータでもおかしくならないように）
+    fn normalize(&mut self) {
+        self.sero_points = self.sero_points.max(0.0);
+        self.dopa_points = self.dopa_points.max(0.0);
+        self.total_xp = self.sero_points + self.dopa_points;
+        if !self.dopa_level.is_finite() {
+            self.dopa_level = LEVEL_START;
+        }
+        self.dopa_level = self.dopa_level.clamp(0.0, 100.0);
+        // 昔の形態名（egg・teen_dopa など）や知らない id は、ドパの数値から決め直す
+        if !look::is_look_id(&self.look) {
+            self.look = look::look_for(self.dopa_level).look_id.to_string();
+        }
+        // 図鑑は5つの見た目だけにする（昔の形態名は捨てる）
+        let mut kept: Vec<String> = Vec::new();
+        for id in self.unlocked_forms.drain(..) {
+            if look::is_look_id(&id) && !kept.contains(&id) {
+                kept.push(id);
+            }
+        }
+        self.unlocked_forms = kept;
+        self.mark_seen();
+        // 知らないアイテム・同じアイテムの重なりは捨てる
+        let mut seen: Vec<String> = Vec::new();
+        for id in self.items_owned.drain(..) {
+            if explore::find_item(&id).is_some() && !seen.contains(&id) {
+                seen.push(id);
+            }
+        }
+        self.items_owned = seen;
+        for slot in ["head", "face"] {
+            let ok = self.worn(slot).is_some_and(|id| {
+                explore::find_item(id).is_some_and(|i| i.slot == slot) && self.items_owned.iter().any(|o| o == id)
+            });
+            if !ok {
+                *self.worn_mut(slot) = None;
+            }
+        }
+        if self.trip.as_ref().is_some_and(|t| t.side != "dopa" && t.side != "sero") {
+            self.trip = None;
+        }
+        self.sync_balance();
     }
 
     pub fn save(&self, path: &Path) {
@@ -365,87 +320,33 @@ impl PetState {
         (self.dopa_points.max(0.0) as u64) % 60
     }
 
-    pub fn total_pt(&self) -> u64 {
-        self.sero_pt() + self.dopa_pt()
+    fn sync_balance(&mut self) {
+        self.balance = (100.0 - self.dopa_level * 2.0).clamp(-100.0, 100.0);
     }
 
-    /// Positive = Sero lead, Negative = Dopa lead
-    pub fn point_diff(&self) -> i64 {
-        (self.sero_pt() as i64) - (self.dopa_pt() as i64)
-    }
-
-    pub fn required_diff_for_stage(&self) -> i64 {
-        match self.get_stage() {
-            0 | 1 => 1,
-            2 => 2,
-            3 => 4,
-            _ => 8,
+    fn mark_seen(&mut self) {
+        if !self.unlocked_forms.contains(&self.look) {
+            self.unlocked_forms.push(self.look.clone());
         }
     }
 
-    fn sync_balance_from_points(&mut self) {
-        let diff = self.point_diff() as f64;
-        self.balance = (diff * 10.0).clamp(-100.0, 100.0);
+    /// いまの見た目
+    pub fn get_look(&self) -> &'static LookInfo {
+        look::find_look(&self.look)
     }
 
-    pub fn get_stage(&self) -> usize {
-        let total = self.total_pt();
-        let mut s = 0;
-        for (i, th) in STAGE_PT_THRESHOLDS.iter().enumerate() {
-            if total >= *th {
-                s = i;
-            }
+    /// ドパの数値を変えて、見た目を決め直す。force なら、さかい目のゆとりを使わずにその数値の見た目にする
+    fn set_level(&mut self, level: f64, force: bool) -> Option<LookChange> {
+        self.dopa_level = level.clamp(0.0, 100.0);
+        self.sync_balance();
+        let prev = self.get_look();
+        let next = if force { look::look_for(self.dopa_level) } else { look::next_look(&self.look, self.dopa_level) };
+        if next.look_id == prev.look_id {
+            return None;
         }
-        s
-    }
-
-    pub fn get_next_stage_progress(&self) -> (f64, String) {
-        let st = self.get_stage();
-        if st >= 4 {
-            return (1.0, "MAX（最終形態）".into());
-        }
-        let curr = STAGE_PT_THRESHOLDS[st] as f64;
-        let next = STAGE_PT_THRESHOLDS[st + 1] as f64;
-        let total_f = (self.sero_points + self.dopa_points) / 60.0;
-        let ratio = ((total_f - curr) / (next - curr).max(1.0)).clamp(0.0, 1.0);
-        let rem_pt = STAGE_PT_THRESHOLDS[st + 1].saturating_sub(self.total_pt());
-        let text = format!("次の進化まで あと {} pt", rem_pt.max(1));
-        (ratio, text)
-    }
-
-    pub fn get_form(&self) -> &'static FormInfo {
-        let diff = self.point_diff();
-        match self.get_stage() {
-            0 => find_form("egg"),
-            1 => find_form("baby"),
-            2 => {
-                if diff >= 2 {
-                    find_form("child_sero")
-                } else if diff <= -2 {
-                    find_form("child_dopa")
-                } else {
-                    find_form("child_neutral")
-                }
-            }
-            3 => {
-                if diff >= 4 {
-                    find_form("teen_sero")
-                } else if diff <= -4 {
-                    find_form("teen_dopa")
-                } else {
-                    find_form("teen_neutral")
-                }
-            }
-            _ => {
-                if diff >= 8 {
-                    find_form("final_sero")
-                } else if diff <= -8 {
-                    find_form("final_dopa")
-                } else {
-                    find_form("final_neutral")
-                }
-            }
-        }
+        self.look = next.look_id.to_string();
+        self.mark_seen();
+        Some(LookChange { prev, next })
     }
 
     pub fn extract_safe_app_label(process_name: &str, reason: &str) -> String {
@@ -464,8 +365,8 @@ impl PetState {
         proc.chars().take(40).collect()
     }
 
-    pub fn apply_activity(&mut self, activity: &str, dt: f64, process_name: &str, reason: &str) -> (&'static FormInfo, bool) {
-        let prev = self.get_form().form_id;
+    /// 2秒ごとに呼ぶ。ポイントをため、ドパの数値を動かす。見た目が変わったらそれを返す
+    pub fn apply_activity(&mut self, activity: &str, dt: f64, process_name: &str, reason: &str) -> Option<LookChange> {
         match activity {
             "sero" => {
                 self.sero_points += dt;
@@ -481,7 +382,6 @@ impl PetState {
             _ => {}
         }
         self.total_xp = self.sero_points + self.dopa_points;
-        self.sync_balance_from_points();
 
         if (activity == "sero" || activity == "dopa") && !process_name.is_empty() {
             let label = Self::extract_safe_app_label(process_name, reason);
@@ -490,15 +390,11 @@ impl PetState {
             }
         }
 
-        let form = self.get_form();
-        let fid = form.form_id.to_string();
-        if !self.unlocked_forms.contains(&fid) {
-            self.unlocked_forms.push(fid);
-        }
-        (form, form.form_id != prev)
+        let level = look::step_level(self.dopa_level, activity, dt);
+        self.set_level(level, false)
     }
 
-    pub fn add_debug_points(&mut self, kind: &str, pts: i64) -> &'static FormInfo {
+    pub fn add_debug_points(&mut self, kind: &str, pts: i64) {
         let delta_sec = (pts as f64) * 60.0;
         if kind == "sero" {
             self.sero_points = (self.sero_points + delta_sec).max(0.0);
@@ -506,13 +402,11 @@ impl PetState {
             self.dopa_points = (self.dopa_points + delta_sec).max(0.0);
         }
         self.total_xp = self.sero_points + self.dopa_points;
-        self.sync_balance_from_points();
-        let form = self.get_form();
-        let fid = form.form_id.to_string();
-        if !self.unlocked_forms.contains(&fid) {
-            self.unlocked_forms.push(fid);
-        }
-        form
+    }
+
+    /// デバッグ用：ドパの数値をすぐ変える（見た目もその数値のものにする）
+    pub fn set_level_debug(&mut self, level: f64) -> Option<LookChange> {
+        self.set_level(level, true)
     }
 
     pub fn get_top_apps(&self, limit: usize) -> Vec<(String, u64)> {
@@ -526,37 +420,10 @@ impl PetState {
         items
     }
 
-    pub fn set_form_debug(&mut self, form_id: &str) -> &'static FormInfo {
-        let target = find_form(form_id);
-        let (s_pt, d_pt): (u64, u64) = match (target.stage, target.alignment) {
-            (0, _) => (0, 0),
-            (1, _) => (1, 1),
-            (2, "sero") => (5, 1),
-            (2, "dopa") => (1, 5),
-            (2, _) => (3, 3),
-            (3, "sero") => (14, 4),
-            (3, "dopa") => (4, 14),
-            (3, _) => (8, 8),
-            (_, "sero") => (35, 15),
-            (_, "dopa") => (15, 35),
-            (_, _) => (24, 24),
-        };
-        self.sero_points = (s_pt as f64) * 60.0;
-        self.dopa_points = (d_pt as f64) * 60.0;
-        self.total_xp = self.sero_points + self.dopa_points;
-        self.sync_balance_from_points();
-        let res = self.get_form();
-        let fid = res.form_id.to_string();
-        if !self.unlocked_forms.contains(&fid) {
-            self.unlocked_forms.push(fid);
-        }
-        res
-    }
-
+    /// 最初からやり直す（ポイント・ドパの数値・図鑑・きせかえ・探検を全部消す。飼っていることと設定は残す）
     pub fn reset_growth(&mut self) {
         self.sero_points = 0.0;
         self.dopa_points = 0.0;
-        self.balance = 0.0;
         self.total_xp = 0.0;
         self.today_sero_sec = 0.0;
         self.today_dopa_sec = 0.0;
@@ -565,38 +432,111 @@ impl PetState {
         self.persona_title.clear();
         self.hobbies.clear();
         self.frenemy_line.clear();
-        self.unlocked_forms = vec!["egg".into()];
+        self.dopa_level = LEVEL_START;
+        self.look = "neutral".into();
+        self.unlocked_forms = vec!["neutral".into()];
+        self.items_owned.clear();
+        self.worn_head = None;
+        self.worn_face = None;
+        self.trip = None;
+        self.sync_balance();
     }
 
-    pub fn pick_dialogue(&self, activity: &str) -> String {
-        let mut rng = rand::rng();
-        let align = self.get_form().alignment;
-        let pool: &[&str] = match (align, activity) {
-            ("dopa", "dopa") => &[
-                "うおおお！！脳汁ドバドバ！！最高！！",
-                "2倍速でいこうぜ！！次！次の動画！！",
-                "あと1試合だけ！マジであと1回だけ！！",
-            ],
-            ("dopa", _) => &[
-                "ヒマ！！なんかないの！？動画見ようぜ！！",
-                "ソワソワ…ソワソワ…刺激が足りねぇ…",
-            ],
-            ("sero", "sero") => &[
-                "いい集中だね。深呼吸していこう。",
-                "セロトニンがじんわり満ちてくる〜♪",
-                "その調子！コツコツが一番つよいんだよね。",
-            ],
-            ("sero", "dopa") => &[
-                "おっと、少し刺激が強い画面かも？ほどほどにね。",
-                "息抜きはタイマーかけようね〜。",
-            ],
-            _ => &[
-                "のんびりやってこー。",
-                "おっ、いま何してるの？",
-                "お水飲んだ？たまには肩を回そうね。",
-            ],
+    // ───────── 探検ときせかえ ─────────
+
+    pub fn worn(&self, slot: &str) -> Option<&String> {
+        if slot == "head" { self.worn_head.as_ref() } else { self.worn_face.as_ref() }
+    }
+
+    fn worn_mut(&mut self, slot: &str) -> &mut Option<String> {
+        if slot == "head" { &mut self.worn_head } else { &mut self.worn_face }
+    }
+
+    /// ポイントを使って探検に出かける。side は "dopa" | "sero"。now は UNIX 秒。
+    /// 出かけられないときは、画面に出す理由を Err で返す
+    pub fn start_trip(&mut self, side: &str, now: u64) -> Result<&Trip, String> {
+        if side != "dopa" && side != "sero" {
+            return Err("探検の行き先が分かりません".into());
+        }
+        if self.trip.is_some() {
+            return Err("いまは探検に出かけています".into());
+        }
+        let have = if side == "dopa" { self.dopa_pt() } else { self.sero_pt() };
+        if have < EXPLORE_COST_PT {
+            let label = if side == "dopa" { "ドパ" } else { "セロ" };
+            return Err(format!("{label}ポイントが足りません（{EXPLORE_COST_PT}pt いります）"));
+        }
+        let cost = (EXPLORE_COST_PT as f64) * 60.0;
+        if side == "dopa" {
+            self.dopa_points = (self.dopa_points - cost).max(0.0);
+        } else {
+            self.sero_points = (self.sero_points - cost).max(0.0);
+        }
+        self.total_xp = self.sero_points + self.dopa_points;
+        let trip = Trip::new(side, &self.look, now);
+        Ok(self.trip.insert(trip))
+    }
+
+    /// 帰ってくる時刻になっていたら、アイテムを1つ拾って帰ってくる
+    pub fn finish_trip_if_due(&mut self, now: u64, rng: &mut dyn FnMut() -> f64) -> Option<TripResult> {
+        if !self.trip.as_ref().is_some_and(|t| t.is_due(now)) {
+            return None;
+        }
+        let trip = self.trip.take()?;
+        let item = explore::pick_item(&trip, &self.items_owned, rng);
+        let new_item = !self.items_owned.iter().any(|o| o == item.id);
+        if new_item {
+            self.items_owned.push(item.id.to_string());
+        }
+        Some(TripResult { item, new_item })
+    }
+
+    /// デバッグ用：探検をすぐ帰ってこさせる
+    pub fn finish_trip_now(&mut self, rng: &mut dyn FnMut() -> f64) -> Option<TripResult> {
+        let t = self.trip.as_mut()?;
+        t.return_at = t.started_at;
+        let due = t.return_at;
+        self.finish_trip_if_due(due, rng)
+    }
+
+    /// 持っているアイテムを着せる（同じ場所に着ていたものと入れかわる）
+    pub fn wear(&mut self, item_id: &str) -> Result<&'static ItemInfo, String> {
+        let Some(item) = explore::find_item(item_id) else {
+            return Err("そのアイテムはありません".into());
         };
-        pool[rng.random_range(0..pool.len())].to_string()
+        if !self.items_owned.iter().any(|o| o == item_id) {
+            return Err("まだ拾っていないアイテムです".into());
+        }
+        *self.worn_mut(item.slot) = Some(item.id.to_string());
+        Ok(item)
+    }
+
+    /// 頭か顔のアイテムを外す
+    pub fn take_off(&mut self, slot: &str) {
+        if slot == "head" || slot == "face" {
+            *self.worn_mut(slot) = None;
+        }
+    }
+
+    // ───────── セリフ ─────────
+
+    /// いまの見た目で、場面 scene のセリフを1つ選ぶ（pet_lines.json から）
+    pub fn pick_line(&self, scene: &str, app: &str, item: &str) -> Option<String> {
+        let mut rng = rand::rng();
+        mischief::pick_look_line(&self.look, scene, app, item, &mut || rng.random::<f64>())
+    }
+
+    /// ふだんのひとこと。activity に合う場面のセリフを選ぶ。
+    /// どちらでもない画面（"neutral"）のときは合う場面が無いので None（今のセリフのままにする）
+    pub fn pick_dialogue(&self, activity: &str, app: &str) -> Option<String> {
+        let scene = match activity {
+            "sero" => "working",
+            "dopa" => "playing",
+            "idle" => "away",
+            "launch" => "launch",
+            _ => return None,
+        };
+        self.pick_line(scene, app, "")
     }
 }
 
@@ -611,4 +551,147 @@ pub fn resolve_data_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixed(v: f64) -> impl FnMut() -> f64 {
+        move || v
+    }
+
+    #[test]
+    fn 昔の保存データを読んでもおかしくならない() {
+        // 進化があったころの保存データ（look・dopa_level が無く、形態名が昔のもの）
+        let raw = r#"{"sero_points": 600.0, "dopa_points": -5.0, "balance": 40.0, "adopted": true,
+            "unlocked_forms": ["egg", "baby", "teen_dopa", "neutral", "neutral"], "items_owned": ["nope", "headphones", "headphones"],
+            "worn_head": "headphones", "worn_face": "acorn_hat"}"#;
+        let mut st: PetState = serde_json::from_str(raw).unwrap();
+        st.normalize();
+        assert_eq!(st.dopa_points, 0.0);
+        assert_eq!(st.dopa_level, LEVEL_START);
+        assert_eq!(st.look, "neutral");
+        assert_eq!(st.unlocked_forms, vec!["neutral".to_string()]);
+        assert_eq!(st.items_owned, vec!["headphones".to_string()]);
+        assert_eq!(st.worn_head.as_deref(), Some("headphones"));
+        // 顔の場所に頭のアイテム（しかも持っていない）は外す
+        assert_eq!(st.worn_face, None);
+        // 知らない見た目の id は、ドパの数値から決め直す
+        let mut st: PetState = serde_json::from_str(r#"{"look": "final_dopa", "dopa_level": 95.0}"#).unwrap();
+        st.normalize();
+        assert_eq!(st.look, "dopa_max");
+        assert!(st.unlocked_forms.contains(&"dopa_max".to_string()));
+    }
+
+    #[test]
+    fn ドパの画面が続くと見た目が一段ずつ変わり戻りもする() {
+        let mut st = PetState::default();
+        let mut seen = vec![st.look.clone()];
+        for _ in 0..2000 {
+            if let Some(c) = st.apply_activity("dopa", 2.0, "", "") {
+                // 一度に一段ずつ（まんなか→ドパ寄り→ドパ暴走）
+                assert_eq!((c.next.rank - c.prev.rank).abs(), 1, "{} -> {}", c.prev.look_id, c.next.look_id);
+                seen.push(c.next.look_id.to_string());
+            }
+        }
+        assert_eq!(seen, vec!["neutral", "dopa", "dopa_max"]);
+        assert_eq!(st.dopa_level, 100.0);
+        // ポイントはドパ側にたまっている
+        assert!(st.dopa_pt() > 0);
+        // 作業の画面に戻ると、セロ側へ戻っていく
+        let mut back = Vec::new();
+        for _ in 0..4000 {
+            if let Some(c) = st.apply_activity("sero", 2.0, "", "") {
+                back.push(c.next.look_id.to_string());
+            }
+        }
+        assert_eq!(back, vec!["dopa", "neutral", "sero", "sero_max"]);
+        // 図鑑には5つとも入っている
+        assert_eq!(st.unlocked_forms.len(), 5);
+    }
+
+    #[test]
+    fn 探検中に閉じても保存から読み直して帰ってこられる() {
+        let dir = std::env::temp_dir().join(format!("dopa_sero_trip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("save_data.json");
+        let mut st = PetState::default();
+        st.add_debug_points("sero", 6);
+        let ret = st.start_trip("sero", 5000).unwrap().return_at;
+        st.save(&path);
+        // アプリを閉じている間に帰る時刻が過ぎた、という想定で読み直す
+        let mut back = PetState::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back.trip.as_ref().map(|t| t.side.as_str()), Some("sero"));
+        assert_eq!(back.sero_pt(), 1, "読み直してもポイントは戻らない");
+        let r = back.finish_trip_if_due(ret + 3600, &mut fixed(0.0)).unwrap();
+        assert_eq!(r.item.side, "sero");
+        assert!(back.trip.is_none());
+    }
+
+    #[test]
+    fn ポイントを使って探検しアイテムを持ち帰る() {
+        let mut st = PetState::default();
+        // ポイントが足りないと出かけられない
+        assert!(st.start_trip("dopa", 1000).is_err());
+        st.add_debug_points("dopa", 7);
+        assert!(st.start_trip("nope", 1000).is_err());
+        let ret = st.start_trip("dopa", 1000).unwrap().return_at;
+        assert_eq!(ret, 1000 + explore::EXPLORE_TRIP_SEC);
+        assert_eq!(st.dopa_pt(), 2, "5pt 使った");
+        // 出かけている間はもう一度は出かけられない
+        st.add_debug_points("sero", 10);
+        assert!(st.start_trip("sero", 1001).is_err());
+        // 時刻前は帰ってこない
+        assert!(st.finish_trip_if_due(ret - 1, &mut fixed(0.0)).is_none());
+        assert!(st.trip.is_some());
+        let r = st.finish_trip_if_due(ret, &mut fixed(0.0)).unwrap();
+        assert!(r.new_item);
+        assert_eq!(r.item.side, "dopa");
+        assert!(st.trip.is_none());
+        assert_eq!(st.items_owned, vec![r.item.id.to_string()]);
+        // 着せる・外す
+        let it = st.wear(r.item.id).unwrap();
+        assert_eq!(st.worn(it.slot).map(|s| s.as_str()), Some(it.id));
+        st.take_off(it.slot);
+        assert_eq!(st.worn(it.slot), None);
+        // 持っていないものは着られない
+        assert!(st.wear("moon_glasses").is_err());
+        assert!(st.wear("nope").is_err());
+    }
+
+    #[test]
+    fn デバッグで探検をすぐ終わらせられる() {
+        let mut st = PetState::default();
+        assert!(st.finish_trip_now(&mut fixed(0.0)).is_none());
+        st.add_debug_points("sero", 5);
+        st.start_trip("sero", 5000).unwrap();
+        let r = st.finish_trip_now(&mut fixed(0.0)).unwrap();
+        assert_eq!(r.item.side, "sero");
+        assert!(st.trip.is_none());
+    }
+
+    #[test]
+    fn 最初からやり直すと見た目もきせかえも消える() {
+        let mut st = PetState::default();
+        st.set_level_debug(5.0);
+        st.items_owned.push("headphones".into());
+        st.worn_head = Some("headphones".into());
+        st.add_debug_points("dopa", 5);
+        st.start_trip("dopa", 10).unwrap();
+        st.reset_growth();
+        assert_eq!(st.look, "neutral");
+        assert_eq!(st.dopa_level, LEVEL_START);
+        assert!(st.items_owned.is_empty() && st.worn_head.is_none() && st.trip.is_none());
+        assert_eq!(st.unlocked_forms, vec!["neutral".to_string()]);
+    }
+
+    #[test]
+    fn ふだんのセリフは場面に合わせて選ぶ() {
+        let st = PetState::default();
+        assert!(st.pick_dialogue("sero", "Code").is_some());
+        assert!(st.pick_dialogue("launch", "").is_some());
+        assert!(st.pick_dialogue("neutral", "").is_none());
+    }
 }
