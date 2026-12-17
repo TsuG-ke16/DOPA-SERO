@@ -40,7 +40,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, 
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
     GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic,
-    IsWindowVisible, ShowWindow, GWL_EXSTYLE, GWL_STYLE, SM_SWAPBUTTON, SW_SHOWNOACTIVATE, WS_CAPTION,
+    IsWindowVisible, ShowWindow, GWL_EXSTYLE, GWL_STYLE, SM_SWAPBUTTON, SW_HIDE, SW_SHOWNOACTIVATE, WS_CAPTION,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
@@ -210,19 +210,19 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
             }
         }
         if !enabled || (fullscreen.is_some() && drag.is_none()) {
-            if shown {
-                let _ = win.hide();
+            if shown || win.is_visible().unwrap_or(false) {
+                hide_immediately(&win);
                 shown = false;
-                ctl.shown.store(false, Ordering::SeqCst);
-                runtime.desktop_pet_shown.store(false, Ordering::SeqCst);
             }
-            // ペットが隠れているときは吹き出しも隠す
-            if bubble_shown {
-                if let Some(bw) = app.get_webview_window("bubble") {
-                    let _ = bw.hide();
+            ctl.shown.store(false, Ordering::SeqCst);
+            runtime.desktop_pet_shown.store(false, Ordering::SeqCst);
+            // ペットが隠れているときは吹き出しも確実に隠す
+            if let Some(bw) = app.get_webview_window("bubble") {
+                if bubble_shown || bw.is_visible().unwrap_or(false) {
+                    hide_immediately(&bw);
                 }
-                bubble_shown = false;
             }
+            bubble_shown = false;
             drag = None;
             thread::sleep(Duration::from_millis(200));
             last = Instant::now();
@@ -495,6 +495,16 @@ fn bubble_position(pet_pos: (i32, i32), pet_w: f64, bw: f64, bh: f64, scale: f64
     let max_x = (wa.right - bw as i32).max(wa.left);
     let max_y = (wa.bottom - bh as i32).max(wa.top);
     (x.clamp(wa.left, max_x), y.clamp(wa.top, max_y))
+}
+
+/// ウィンドウを確実に隠す（Win32 の SW_HIDE と Tauri の hide の両方を呼ぶ）
+pub fn hide_immediately(win: &tauri::WebviewWindow) {
+    if let Ok(h) = win.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(h.0), SW_HIDE);
+        }
+    }
+    let _ = win.hide();
 }
 
 /// フォーカスを奪わずにペットのウィンドウを出す。

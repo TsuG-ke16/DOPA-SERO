@@ -1090,8 +1090,22 @@ fn quit_app(app: tauri::AppHandle) {
 
 /// デスクトップペット（試作）を出すか。ミニバーの肉球ボタンから呼ぶ
 #[tauri::command]
-fn set_desktop_pet(ctl: tauri::State<'_, Arc<DesktopPetCtl>>, enabled: bool) -> bool {
+fn set_desktop_pet(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, Arc<AppRuntime>>,
+    ctl: tauri::State<'_, Arc<DesktopPetCtl>>,
+    enabled: bool,
+) -> bool {
     ctl.enabled.store(enabled, SeqCst);
+    if !enabled {
+        ctl.shown.store(false, SeqCst);
+        runtime.desktop_pet_shown.store(false, SeqCst);
+        for label in ["pet", "bubble"] {
+            if let Some(w) = app.get_webview_window(label) {
+                desktop_pet::hide_immediately(&w);
+            }
+        }
+    }
     enabled
 }
 
