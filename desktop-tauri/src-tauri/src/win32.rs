@@ -1,25 +1,22 @@
-//! Windows Win32 API helpers for active window monitoring, idle detection, and safe frenemy actions.
+//! Windows Win32 API helpers for active window monitoring and idle detection.
+//!
+//! 前は「フレネミー」用に、タブを閉じる（Ctrl+W を送る）・ウィンドウを最小化する・
+//! URL を勝手に開く関数もここにあったが、「勝手に閉じる・勝手に開かない」という方針に反するので消した。
+//! 消しておけば、あとからうっかり呼び戻されることもない。
+//! ここに残すのは「前に出ているウィンドウを読む」と「最後に操作してからの秒数」だけ。
 
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
-use std::thread;
-use std::time::Duration;
 
-use windows::core::{BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, keybd_event, KEYEVENTF_KEYUP, LASTINPUTINFO, VK_CONTROL, VK_W,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
-    SW_MINIMIZE,
+    GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
 };
 
 #[derive(Debug, Clone)]
@@ -126,118 +123,4 @@ pub fn get_active_window_info() -> WindowInfo {
             idle_seconds,
         }
     }
-}
-
-unsafe extern "system" fn enum_browser_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-        return BOOL(1);
-    }
-    let proc_name = get_process_name(hwnd);
-    if is_browser_process(&proc_name) {
-        let slot = &mut *(lparam.0 as *mut isize);
-        *slot = hwnd.0 as isize;
-        return BOOL(0);
-    }
-    BOOL(1)
-}
-
-pub fn find_visible_browser_hwnd() -> isize {
-    let mut found: isize = 0;
-    unsafe {
-        let _ = EnumWindows(Some(enum_browser_cb), LPARAM((&mut found as *mut isize) as isize));
-    }
-    found
-}
-
-unsafe extern "system" fn enum_non_pet_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-        return BOOL(1);
-    }
-    let title = get_window_title(hwnd);
-    if title.is_empty() || (title.contains("ドパガキ") && title.contains("セロガキ")) {
-        return BOOL(1);
-    }
-    if title == "Program Manager" || title == "Settings" {
-        return BOOL(1);
-    }
-    let slot = &mut *(lparam.0 as *mut isize);
-    *slot = hwnd.0 as isize;
-    BOOL(0)
-}
-
-pub fn find_visible_non_pet_hwnd() -> isize {
-    let mut found: isize = 0;
-    unsafe {
-        let _ = EnumWindows(Some(enum_non_pet_cb), LPARAM((&mut found as *mut isize) as isize));
-    }
-    found
-}
-
-pub fn close_browser_tab(expected_hwnd: isize) -> bool {
-    let mut target = expected_hwnd;
-    unsafe {
-        if target == 0 {
-            let fg = GetForegroundWindow();
-            if !fg.0.is_null() && is_browser_process(&get_process_name(fg)) {
-                target = fg.0 as isize;
-            } else {
-                target = find_visible_browser_hwnd();
-            }
-        }
-        if target == 0 {
-            return false;
-        }
-        let hwnd = HWND(target as *mut _);
-        if !IsWindow(Some(hwnd)).as_bool() {
-            return false;
-        }
-        let fg = GetForegroundWindow();
-        if fg.0 != hwnd.0 {
-            let _ = SetForegroundWindow(hwnd);
-            thread::sleep(Duration::from_millis(80));
-        }
-        keybd_event(VK_CONTROL.0 as u8, 0, Default::default(), 0);
-        keybd_event(VK_W.0 as u8, 0, Default::default(), 0);
-        thread::sleep(Duration::from_millis(30));
-        keybd_event(VK_W.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-        keybd_event(VK_CONTROL.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-        true
-    }
-}
-
-pub fn minimize_window(expected_hwnd: isize) -> bool {
-    let mut target = expected_hwnd;
-    unsafe {
-        if target == 0 {
-            let fg = GetForegroundWindow();
-            let title = if fg.0.is_null() {
-                String::new()
-            } else {
-                get_window_title(fg)
-            };
-            if !fg.0.is_null() && !(title.contains("ドパガキ") && title.contains("セロガキ")) {
-                target = fg.0 as isize;
-            } else {
-                target = find_visible_non_pet_hwnd();
-            }
-        }
-        if target == 0 {
-            return false;
-        }
-        let hwnd = HWND(target as *mut _);
-        if !IsWindow(Some(hwnd)).as_bool() {
-            return false;
-        }
-        let _ = ShowWindow(hwnd, SW_MINIMIZE);
-        true
-    }
-}
-
-pub fn open_url(url: &str) -> bool {
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .is_ok()
 }

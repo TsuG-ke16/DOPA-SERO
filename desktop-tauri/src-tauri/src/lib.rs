@@ -3,12 +3,14 @@
 mod adaption;
 mod desktop_pet;
 mod local_api;
+mod mischief;
 mod pet_sim;
 mod state;
 mod updater;
 mod win32;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -21,9 +23,12 @@ use crate::adaption::{
     DEFAULT_MODEL,
 };
 use crate::desktop_pet::DesktopPetCtl;
-use crate::state::{classify_window, resolve_data_dir, Classification, PetState, FORMS};
+use crate::mischief::{
+    is_meeting_app, is_windows_abs_path, parse_settings_input, validate_game, GameEntry, MischiefEngine, TickCtx,
+};
+use crate::state::{classify_window, resolve_data_dir, Classification, PetState, FORMS, REASON_OWN_WINDOW};
 use crate::updater::{check_latest_release, download_and_install, UpdateInfo};
-use crate::win32::{close_browser_tab, get_active_window_info, is_browser_process, minimize_window, open_url};
+use crate::win32::{get_active_window_info, is_browser_process};
 
 pub struct RuntimeInner {
     pub state: PetState,
@@ -35,14 +40,12 @@ pub struct RuntimeInner {
     pub dialogue_seq: u64,
     pub dopa_streak_sec: f64,
     pub sero_streak_sec: f64,
-    pub frenemy_cooldown_sec: f64,
-    pub last_frenemy_ts: Instant,
     pub last_app_label: String,
     pub prev_app_label: String,
     pub yt_cmd_id: u64,
     pub yt_cmd_action: String,
-    pub pending_frenemy: Option<Value>,
-    pub frenemy_seq: u64,
+    /// ドパる・セロるの進行役（吹き出し・デスクトップの動きもここが持つ）
+    pub mischief: MischiefEngine,
     pub recent_dialogues: Vec<String>,
     pub last_adaption_ts: Instant,
     pub update_info: UpdateInfo,
@@ -59,6 +62,9 @@ pub struct AppRuntime {
     pub adaption_cfg: RwLock<AdaptionConfig>,
     pub http_client: reqwest::Client,
     pub last_event_ts: Mutex<Instant>,
+    /// アプリを起動した時刻。ドパる・セロるの時間（クールダウンなど）はここからの秒数で数える。
+    /// inner の外に置いて、ロックを取らずに読めるようにしている
+    pub started_at: Instant,
 }
 
 impl AppRuntime {
@@ -88,14 +94,11 @@ impl AppRuntime {
                 dialogue_seq: 1,
                 dopa_streak_sec: 0.0,
                 sero_streak_sec: 0.0,
-                frenemy_cooldown_sec: 45.0,
-                last_frenemy_ts: Instant::now() - Duration::from_secs(35),
                 last_app_label: String::new(),
                 prev_app_label: String::new(),
                 yt_cmd_id: 0,
                 yt_cmd_action: String::new(),
-                pending_frenemy: None,
-                frenemy_seq: 0,
+                mischief: MischiefEngine::new(),
                 recent_dialogues: Vec::new(),
                 last_adaption_ts: Instant::now() - Duration::from_secs(60),
                 update_info: UpdateInfo::default(),
@@ -105,7 +108,13 @@ impl AppRuntime {
             adaption_cfg: RwLock::new(adaption_cfg),
             http_client: reqwest::Client::new(),
             last_event_ts: Mutex::new(Instant::now() - Duration::from_secs(5)),
+            started_at: Instant::now(),
         })
+    }
+
+    /// 起動してからの秒数（ドパる・セロるの時計）。ロックを取らないので、どこからでも呼べる
+    pub fn now_sec(&self) -> f64 {
+        self.started_at.elapsed().as_secs_f64()
     }
 
     pub fn set_dialogue(&self, text: String, accent: Option<String>) {
@@ -162,9 +171,6 @@ impl AppRuntime {
             if !advice.frenemy_line.is_empty() {
                 g.state.frenemy_line = advice.frenemy_line;
                 changed = true;
-            }
-            if let Some(cd) = advice.frenemy_cooldown_sec {
-                g.frenemy_cooldown_sec = cd;
             }
             if changed {
                 let p = g.save_path.clone();
@@ -272,7 +278,14 @@ impl AppRuntime {
             "adaption_default_model": DEFAULT_MODEL,
             "adaption_key_source": adaption_key_source,
             "adaption_key_hint": adaption_key_hint,
-            "pending_frenemy": g.pending_frenemy,
+            "adopted": g.state.adopted,
+            "mischief": g.mischief.status_json(
+                &g.state.mischief,
+                g.state.frenemy_enabled,
+                &g.state.gauges,
+                g.state.frenemy_count,
+            ),
+            "bubble": g.mischief.bubble_json(),
             "update_info": g.update_info,
             "yt_command": {
                 "id": g.yt_cmd_id,
@@ -359,17 +372,23 @@ impl AppRuntime {
                 json!({"ok": true, "paused": g.paused})
             }
             "toggle_frenemy" => {
+                // ドパる・セロる全体のオン/オフ（名前は保存データの互換のため昔のまま）
+                let now = self.now_sec();
                 let mut g = self.inner.lock().unwrap();
                 g.state.frenemy_enabled = !g.state.frenemy_enabled;
+                let enabled = g.state.frenemy_enabled;
+                if !enabled {
+                    // 途中のものがあれば、すぐ片づける（次の見回りを待たない）
+                    g.mischief.abort(now);
+                }
                 let p = g.save_path.clone();
                 g.state.save(&p);
-                let enabled = g.state.frenemy_enabled;
                 drop(g);
                 self.set_dialogue(
                     if enabled {
-                        "フレネミー機能 ON！油断すると勝手にタブ閉じたりしちゃうよ？".into()
+                        "ドパる・セロる ON！足りなくなったら、ちゃんと予告してからちょっかい出すね".into()
                     } else {
-                        "フレネミー機能 OFF。おとなしく見守るね。".into()
+                        "ドパる・セロる OFF。おとなしく見守るね。".into()
                     },
                     None,
                 );
@@ -421,7 +440,7 @@ impl AppRuntime {
                         g.yt_cmd_action = cmd.to_string();
                     }
                     let (msg, acc) = match cmd {
-                        "speed_2x" => ("⚡ YouTube動画に「勝手に2倍速」指令を送ったぜ！", "#EC4899"),
+                        "speed_2x" => ("⚡ YouTube動画に「2倍速」指令を送ったぜ！", "#EC4899"),
                         "scroll_shorts" => ("⚡ YouTubeに「Shortsスクロール/おすすめ再生」指令を送ったぜ！", "#EC4899"),
                         // Chrome拡張が開いているページにキャラを出す（拡張の browser-pet.js が受け取る）
                         "browser_pet" => ("🌐 ブラウザにおじゃましに行くね！", "#38BDF8"),
@@ -432,16 +451,6 @@ impl AppRuntime {
                 } else {
                     json!({"ok": false})
                 }
-            }
-            "trigger_frenemy" => {
-                let ftype = data.get("frenemy_type").and_then(|x| x.as_str()).unwrap_or("open_youtube");
-                self.execute_frenemy(ftype, 0);
-                json!({"ok": true})
-            }
-            "clear_pending_frenemy" => {
-                let mut g = self.inner.lock().unwrap();
-                g.pending_frenemy = None;
-                json!({"ok": true})
             }
             "check_update" => {
                 self.spawn_update_check();
@@ -508,63 +517,9 @@ impl AppRuntime {
         *guard = new_cfg;
         Ok(summary)
     }
-
-    pub fn execute_frenemy(&self, action_type: &str, target_hwnd: isize) {
-        let (ok, msg, accent) = match action_type {
-            "close_tab" => {
-                let ok = close_browser_tab(target_hwnd);
-                (
-                    ok,
-                    if ok {
-                        "🌿 誘惑タブ閉じといたよ！さあ深呼吸して作業に戻ろ！"
-                    } else {
-                        "あれ、もうタブ閉じたんだ！えらいね！"
-                    },
-                    "#10B981",
-                )
-            }
-            "minimize" => {
-                let ok = minimize_window(target_hwnd);
-                (ok, "画面しまっておいたよ！少し気分転換しよ？", "#10B981")
-            }
-            "open_youtube" => {
-                let ok = open_url("https://www.youtube.com/");
-                (ok, "😈 へへっ、勝手に YouTube 開いてやったぜ！", "#EC4899")
-            }
-            "open_google" => {
-                let ok = open_url("https://www.google.com/search?q=%E7%9B%AE%E3%81%AE%E7%96%B2%E3%82%8C+%E3%82%B9%E3%83%88%E3%83%AC%E3%83%83%E3%83%81");
-                (ok, "🌿 勝手にストレッチ検索を開いといたよ！健全にいこうね！", "#10B981")
-            }
-            "yt_sero_calm" => {
-                let mut g = self.inner.lock().unwrap();
-                g.yt_cmd_id += 1;
-                g.yt_cmd_action = "sero_calm".into();
-                (true, "🌿 YouTubeを0.75倍速＆モノクロにしといたよ〜！", "#10B981")
-            }
-            "breathing_break" => {
-                let mut g = self.inner.lock().unwrap();
-                g.frenemy_seq += 1;
-                g.pending_frenemy = Some(json!({
-                    "id": g.frenemy_seq,
-                    "type": "breathing_break",
-                    "text": "🌿 ふぅ〜…5秒深呼吸タイム！"
-                }));
-                (true, "🌿 ふぅ〜…5秒深呼吸タイム発動！", "#10B981")
-            }
-            _ => (false, "不発だった…", "#64748B"),
-        };
-
-        if ok {
-            let mut g = self.inner.lock().unwrap();
-            g.state.frenemy_count += 1;
-            let p = g.save_path.clone();
-            g.state.save(&p);
-        }
-        self.set_dialogue(msg.into(), Some(accent.into()));
-    }
 }
 
-async fn run_monitor_loop(runtime: Arc<AppRuntime>) {
+async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>) {
     let mut last_poll = Instant::now();
     let mut last_save = Instant::now();
     let mut dialogue_ticks: u32 = 0;
@@ -574,16 +529,32 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>) {
         let now = Instant::now();
         let dt = now.duration_since(last_poll).as_secs_f64().clamp(0.5, 10.0);
         last_poll = now;
+        let now_sec = runtime.now_sec();
+
+        // 前のウィンドウを読む前に確かめる：まだ飼っていない（同意の前）・一時停止中なら何も観察しない
+        {
+            let mut g = runtime.inner.lock().unwrap();
+            if !g.state.adopted {
+                continue;
+            }
+            if g.paused {
+                // 一時停止したら、途中のドパる・セロるも片づける（吹き出しが残らないように）
+                if g.mischief.is_active() {
+                    g.mischief.abort(now_sec);
+                }
+                continue;
+            }
+        }
 
         let info = get_active_window_info();
         let res = classify_window(&info);
 
         let mut trigger_adapt: Option<(&'static str, bool)> = None;
-        let mut frenemy_to_run: Option<(&'static str, isize)> = None;
 
         {
             let mut g = runtime.inner.lock().unwrap();
-            if g.paused {
+            // ロックを取り直すまでの間に一時停止・確認画面のやり直しがあったら、今回は何もしない
+            if g.paused || !g.state.adopted {
                 continue;
             }
             g.last_result = res.clone();
@@ -592,6 +563,14 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>) {
                 PetState::extract_safe_app_label(&res.process_name, &res.reason)
             } else {
                 String::new()
+            };
+            // セリフの {app} に使う今のアプリ名。自分の画面（育成画面）を見ているときは入れない。
+            // 「自分の画面か」は classify_window と同じ判定（reason）を使う。exe の名前だけで見ると、
+            // 開発中（名前がちがう）やタイトルで判定した場合とずれるため
+            let current_app = if res.reason == REASON_OWN_WINDOW {
+                String::new()
+            } else {
+                new_label.clone()
             };
             let app_switched = !new_label.is_empty() && new_label != g.last_app_label;
             if app_switched {
@@ -631,66 +610,71 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>) {
                 }
             }
 
-            // Frenemy roll
-            if g.state.frenemy_enabled {
-                if res.activity == "dopa" {
-                    g.dopa_streak_sec += dt;
-                    g.sero_streak_sec = 0.0;
-                } else if res.activity == "sero" {
-                    g.sero_streak_sec += dt;
-                    g.dopa_streak_sec = 0.0;
-                } else {
-                    g.dopa_streak_sec = (g.dopa_streak_sec - dt * 0.5).max(0.0);
-                    g.sero_streak_sec = (g.sero_streak_sec - dt * 0.5).max(0.0);
-                }
+            // ドパ・セロの画面が続いている秒数（Adaption に「どれくらい続いているか」を伝えるのに使う）
+            if res.activity == "dopa" {
+                g.dopa_streak_sec += dt;
+                g.sero_streak_sec = 0.0;
+            } else if res.activity == "sero" {
+                g.sero_streak_sec += dt;
+                g.dopa_streak_sec = 0.0;
+            } else {
+                g.dopa_streak_sec = (g.dopa_streak_sec - dt * 0.5).max(0.0);
+                g.sero_streak_sec = (g.sero_streak_sec - dt * 0.5).max(0.0);
+            }
 
-                if now.duration_since(g.last_frenemy_ts).as_secs_f64() >= g.frenemy_cooldown_sec {
-                    let mut rng = rand::rng();
-                    if res.activity == "dopa"
-                        && g.dopa_streak_sec >= 20.0
-                        && matches!(form.alignment, "sero" | "neutral")
-                        && rng.random::<f64>() < 0.3
-                    {
-                        g.last_frenemy_ts = now;
-                        g.dopa_streak_sec = 0.0;
-                        let choice = if is_browser_process(&res.process_name) {
-                            match rng.random_range(0..4) {
-                                0 => "close_tab",
-                                1 => "yt_sero_calm",
-                                2 => "breathing_break",
-                                _ => "open_google",
-                            }
-                        } else if rng.random::<f64>() < 0.5 {
-                            "minimize"
-                        } else {
-                            "breathing_break"
-                        };
-                        frenemy_to_run = Some((choice, res.hwnd));
-                    } else if res.activity == "sero"
-                        && g.sero_streak_sec >= 30.0
-                        && form.alignment == "dopa"
-                        && rng.random::<f64>() < 0.28
-                    {
-                        g.last_frenemy_ts = now;
-                        g.sero_streak_sec = 0.0;
-                        let choice = if rng.random::<f64>() < 0.65 {
-                            "open_youtube"
-                        } else {
-                            "minimize"
-                        };
-                        frenemy_to_run = Some((choice, res.hwnd));
-                    }
-                }
+            // ── ドパる・セロる ──
+            // 判断は mischief.rs にまかせて、ここは「今の様子」を渡して結果を反映するだけにする。
+            // 設定はコピーを渡す（g の中の別々の場所を同時に借りるとややこしくなるため。小さいので軽い）
+            let settings = g.state.mischief.clone();
+            let ctx = TickCtx {
+                now: now_sec,
+                dt,
+                activity: &res.activity,
+                form_id: form.form_id,
+                stage: form.stage,
+                alignment: form.alignment,
+                adopted: g.state.adopted,
+                enabled: g.state.frenemy_enabled,
+                pet_visible: pet_ctl.shown.load(SeqCst),
+                fullscreen: pet_ctl.fullscreen.load(SeqCst),
+                input_idle_sec: info.idle_seconds,
+                meeting: is_meeting_app(&res.process_name, &res.window_title),
+                is_browser: is_browser_process(&res.process_name),
+                app_label: &current_app,
+                settings: &settings,
+            };
+            // rng はこのブロックの中だけで使う（await をまたいで持つとコンパイルが通らないため）
+            let mut rng = rand::rng();
+            let mut roll = || rng.random::<f64>();
+            // MutexGuard 越しだと別々のフィールド（mischief と state.gauges）を同時に可変で借りられないので、
+            // いったん中身への参照にする（こうすると Rust がフィールドごとに別の借用だと分かってくれる）
+            let inner = &mut *g;
+            let out = inner.mischief.tick(&ctx, &mut inner.state.gauges, &mut roll);
+            if out.counted {
+                inner.state.frenemy_count += 1;
+            }
+            if out.browser_dive {
+                // Chrome 拡張の browser-pet.js が受け取る（デバッグタブの「ブラウザに呼ぶ」と同じ合図）
+                inner.yt_cmd_id += 1;
+                inner.yt_cmd_action = "browser_pet".into();
             }
         }
 
         if let Some((ctx, force)) = trigger_adapt {
             runtime.spawn_adaption(ctx, force);
         }
-        if let Some((act, hwnd)) = frenemy_to_run {
-            runtime.execute_frenemy(act, hwnd);
-        }
     }
+}
+
+/// 登録したゲームを開く。「あそぶ」ボタンが押されたときだけ呼ぶ。
+/// cmd /C start ではなく explorer.exe に引数として渡す（& などがコマンドとして読まれないように）。
+/// explorer.exe は steam:// などのアドレスも .exe / .lnk / .url も、Windows の関連付けどおりに開いてくれる
+fn launch_game(game: &GameEntry) -> bool {
+    // 保存のときに確かめているが、念のためもう一度確かめてから開く
+    if validate_game(&game.name, &game.target).is_err() {
+        return false;
+    }
+    std::process::Command::new("explorer.exe").arg(&game.target).spawn().is_ok()
 }
 
 #[tauri::command]
@@ -715,13 +699,13 @@ fn quit_app(app: tauri::AppHandle) {
 /// デスクトップペット（試作）を出すか。ミニバーの肉球ボタンから呼ぶ
 #[tauri::command]
 fn set_desktop_pet(ctl: tauri::State<'_, Arc<DesktopPetCtl>>, enabled: bool) -> bool {
-    ctl.enabled.store(enabled, std::sync::atomic::Ordering::SeqCst);
+    ctl.enabled.store(enabled, SeqCst);
     enabled
 }
 
 #[tauri::command]
 fn get_desktop_pet(ctl: tauri::State<'_, Arc<DesktopPetCtl>>) -> bool {
-    ctl.enabled.load(std::sync::atomic::Ordering::SeqCst)
+    ctl.enabled.load(SeqCst)
 }
 
 /// デスクトップペットの画像でマウスが押された。
@@ -755,6 +739,176 @@ fn save_adaption_settings(
     clear_key: bool,
 ) -> Result<Value, String> {
     runtime.save_adaption_settings(api_key, model, clear_key)
+}
+
+// ───────── 初回の確認画面・ドパる・セロる ─────────
+// どれもローカル HTTP API ではなく Tauri コマンドにしている。
+// HTTP（127.0.0.1:18429）はブラウザのページからも届きうるので、
+// 「飼う」「ゲームを開く」「設定の保存」「吹き出しのボタン」をよそのページから押せないようにするため。
+
+/// 初回の「本当にこの子を飼いますか？」の答え。JS: invoke("adopt_pet", { accept })
+/// true：飼う（ゲージ満タンで始め、ミニバーとデスクトップペットを出す）
+/// false：アプリを終わる（保存しないので、次の起動でまた聞かれる）
+#[tauri::command]
+fn adopt_pet(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, Arc<AppRuntime>>,
+    ctl: tauri::State<'_, Arc<DesktopPetCtl>>,
+    accept: bool,
+) -> bool {
+    if !accept {
+        app.exit(0);
+        return false;
+    }
+    {
+        let mut g = runtime.inner.lock().unwrap();
+        g.state.adopted = true;
+        g.state.gauges = Default::default();
+        let p = g.save_path.clone();
+        g.state.save(&p);
+    }
+    ctl.enabled.store(true, SeqCst);
+    if let Some(tb) = app.get_webview_window("taskbar") {
+        let _ = tb.show();
+    }
+    // set_dialogue は中でロックを取るので、上のブロックでロックを外してから呼ぶ
+    runtime.set_dialogue("……コトッ（よろしくね、と言っている気がする）".into(), None);
+    true
+}
+
+/// デバッグタブの「確認画面をもう一度出す」。JS: invoke("debug_reset_adoption")
+#[tauri::command]
+fn debug_reset_adoption(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, Arc<AppRuntime>>,
+    ctl: tauri::State<'_, Arc<DesktopPetCtl>>,
+) {
+    let now = runtime.now_sec();
+    {
+        let mut g = runtime.inner.lock().unwrap();
+        g.state.adopted = false;
+        g.mischief.abort(now);
+        let p = g.save_path.clone();
+        g.state.save(&p);
+    }
+    ctl.enabled.store(false, SeqCst);
+    if let Some(tb) = app.get_webview_window("taskbar") {
+        let _ = tb.hide();
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.show();
+        let _ = main_win.unminimize();
+        let _ = main_win.set_focus();
+    }
+}
+
+/// 設定タブの「ドパる・セロる」の保存。JS: invoke("save_mischief_settings", { settings })
+/// settings = { enabled, frequency, kinds: {id: bool…}, game: {name, target} | null }
+/// 戻り値は status の "mischief" と同じ形
+#[tauri::command]
+fn save_mischief_settings(runtime: tauri::State<'_, Arc<AppRuntime>>, settings: Value) -> Result<Value, String> {
+    let current = runtime.inner.lock().unwrap().state.mischief.clone();
+    let (enabled, new_settings) = parse_settings_input(&settings, &current)?;
+    // ファイルが本当にあるかは、ロックを持たずに確かめる（ディスクを読むので少し時間がかかることがある）
+    if let Some(game) = &new_settings.game {
+        if is_windows_abs_path(&game.target) && !Path::new(&game.target).exists() {
+            return Err("その場所にファイルが見つかりません。場所をもう一度確かめてね".into());
+        }
+    }
+    let now = runtime.now_sec();
+    let mut g = runtime.inner.lock().unwrap();
+    g.state.frenemy_enabled = enabled;
+    g.state.mischief = new_settings;
+    if !enabled {
+        g.mischief.abort(now);
+    }
+    let p = g.save_path.clone();
+    g.state.save(&p);
+    let summary = g.mischief.status_json(&g.state.mischief, g.state.frenemy_enabled, &g.state.gauges, g.state.frenemy_count);
+    Ok(summary)
+}
+
+/// 設定タブが、登録したゲームの名前と起動先を読むためのコマンド。JS: invoke("get_mischief_game")
+/// 起動先（C:\Users\ユーザー名\… のようにユーザー名が入りうる）は HTTP の /status には出さず、
+/// アプリ自身の画面からだけ読めるようにしている
+#[tauri::command]
+fn get_mischief_game(runtime: tauri::State<'_, Arc<AppRuntime>>) -> Option<GameEntry> {
+    runtime.inner.lock().unwrap().state.mischief.game.clone()
+}
+
+/// 吹き出しのボタンが押された。JS: invoke("bubble_answer", { bubbleId, choice })
+/// choice は "later" | "play" | "decline" | "breathe"。古い吹き出しへの答えなら false
+#[tauri::command]
+fn bubble_answer(runtime: tauri::State<'_, Arc<AppRuntime>>, bubble_id: u64, choice: String) -> bool {
+    let now = runtime.now_sec();
+    let (accepted, game) = {
+        let mut g = runtime.inner.lock().unwrap();
+        let mut rng = rand::rng();
+        let mut roll = || rng.random::<f64>();
+        // 上の run_monitor_loop と同じく、別々のフィールドを同時に可変で借りるため中身への参照にする
+        let inner = &mut *g;
+        let out = inner.mischief.answer(bubble_id, &choice, now, &mut inner.state.gauges, &mut roll);
+        if out.counted {
+            inner.state.frenemy_count += 1;
+            let p = inner.save_path.clone();
+            inner.state.save(&p);
+        }
+        (out.accepted, out.launch_game)
+    };
+    // ゲームを開くのはロックを外してから（プロセスの起動を待つ間、ほかを止めないように）
+    if let Some(game) = game {
+        if !launch_game(&game) {
+            runtime.set_dialogue(format!("あれ…「{}」を開けなかった。設定を確かめてね", game.name), None);
+        }
+    }
+    accepted
+}
+
+/// 隠しデバッグタブの「今すぐ: ○○」「ゲージを空にする」。JS: invoke("debug_mischief", { kind })
+/// kind は種類の id か "drain"。うまくいかなかったときは理由を Err で返す
+#[tauri::command]
+fn debug_mischief(
+    runtime: tauri::State<'_, Arc<AppRuntime>>,
+    ctl: tauri::State<'_, Arc<DesktopPetCtl>>,
+    kind: String,
+) -> Result<(), String> {
+    let now = runtime.now_sec();
+    let mut g = runtime.inner.lock().unwrap();
+    // 全体がオフのときは、デバッグでも動かさない（オフにした人の画面で吹き出しが出ないように）。
+    // オフのままだと次の見回りですぐ止まってしまい、試せたように見えないためでもある
+    if !g.state.frenemy_enabled {
+        return Err("ドパる・セロるが全体でオフになっています".into());
+    }
+    if kind == "drain" {
+        g.state.gauges.drain();
+        return Ok(());
+    }
+    // ペットが出ていないと次の見回りで止まってしまうので、デバッグのときは出しておく
+    ctl.enabled.store(true, SeqCst);
+    let form = g.state.get_form();
+    let settings = g.state.mischief.clone();
+    let app_label = g.last_app_label.clone();
+    let activity = g.last_result.activity.clone();
+    let ctx = TickCtx {
+        now,
+        dt: 0.0,
+        activity: &activity,
+        form_id: form.form_id,
+        stage: form.stage,
+        alignment: form.alignment,
+        adopted: g.state.adopted,
+        enabled: true,
+        pet_visible: true,
+        fullscreen: false,
+        input_idle_sec: 60.0,
+        meeting: false,
+        is_browser: true,
+        app_label: &app_label,
+        settings: &settings,
+    };
+    let mut rng = rand::rng();
+    let mut roll = || rng.random::<f64>();
+    g.mischief.force_start(&kind, &ctx, &mut roll).map(|_| ())
 }
 
 /// adaption_settings.json の置き場所。Windows では %APPDATA%\com.dopasero.pet（identifier）。
@@ -821,9 +975,12 @@ pub fn run() {
     // runtime は .manage に move するので、setup で使う分を先に作っておく
     let rt_setup = Arc::clone(&runtime);
     let rt_pet = Arc::clone(&runtime);
-    // デスクトップペット（試作）。最初からオン。ミニバーの肉球ボタンでオフにできる
-    let pet_ctl = DesktopPetCtl::new(true);
+    // まだ飼っていない（初回の確認画面の前）ならデスクトップペットは出さない
+    let adopted = runtime.inner.lock().unwrap().state.adopted;
+    // デスクトップペット。飼っていれば最初からオン。ミニバーの肉球ボタンでオフにできる
+    let pet_ctl = DesktopPetCtl::new(adopted);
     let pet_ctl_setup = Arc::clone(&pet_ctl);
+    let pet_ctl_mon = Arc::clone(&pet_ctl);
 
     tauri::Builder::default()
         // Tauri コマンドから State<Arc<AppRuntime>> として受け取れるように登録
@@ -837,11 +994,35 @@ pub fn run() {
             get_desktop_pet,
             desktop_pet_grab,
             desktop_pet_summon,
-            desktop_pet_jump
+            desktop_pet_jump,
+            adopt_pet,
+            debug_reset_adoption,
+            save_mischief_settings,
+            get_mischief_game,
+            bubble_answer,
+            debug_mischief
         ])
         .on_window_event(|win, event| {
-            // ペットは自分で画面の中に収まるように動くので、ここでは押し戻さない
-            if win.label() == "pet" {
+            // 確認画面（まだ飼っていない）のときに main が閉じられたら、アプリごと終わる。
+            // このときミニバー（taskbar）は隠れているので、main だけ閉じると
+            // 画面に何も無いのにプロセスだけ残ってしまうため
+            if win.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    let adopted = win
+                        .app_handle()
+                        .state::<Arc<AppRuntime>>()
+                        .inner
+                        .lock()
+                        .map(|g| g.state.adopted)
+                        .unwrap_or(true);
+                    if !adopted {
+                        win.app_handle().exit(0);
+                    }
+                    return;
+                }
+            }
+            // ペットと吹き出しは自分で画面の中に収まるように動くので、ここでは押し戻さない
+            if win.label() == "pet" || win.label() == "bubble" {
                 return;
             }
             if let tauri::WindowEvent::Moved(_) = event {
@@ -850,6 +1031,16 @@ pub fn run() {
         })
         .setup(move |app| {
             position_windows(app);
+            if !adopted {
+                // 初回の確認画面：ミニバーは隠し、メインの画面を前に出して「飼いますか？」を見せる
+                if let Some(tb) = app.get_webview_window("taskbar") {
+                    let _ = tb.hide();
+                }
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                }
+            }
             // 設定フォルダを決めてキーを読み直す（local API と監視ループが動き出す前に）
             let settings_dir = resolve_settings_dir(app, &rt_setup.data_dir);
             rt_setup.init_settings_dir(settings_dir);
@@ -857,7 +1048,7 @@ pub fn run() {
                 local_api::start_local_api(rt_api).await;
             });
             tauri::async_runtime::spawn(async move {
-                run_monitor_loop(rt_mon).await;
+                run_monitor_loop(rt_mon, pet_ctl_mon).await;
             });
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(2)).await;

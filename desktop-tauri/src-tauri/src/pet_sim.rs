@@ -116,6 +116,30 @@ impl Mode {
     }
 }
 
+/// ドパる・セロる中の特別な動き。mischief.rs の act を desktop_pet.rs がこれに直して渡す
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// ふだんどおり（歩く・休む・跳び乗る）
+    None,
+    /// 近くのウィンドウのタイトルバーに乗って、ぴょんぴょん跳ねる
+    Bounce,
+    /// 床の左右の近いほうのはしまで歩いて、じたばたする
+    EdgeFlail,
+    /// 近くのウィンドウの上に乗って寝そべる（動かない）
+    LieDown,
+    /// その場で止まる（のろのろ話す・深呼吸）
+    Stay,
+}
+
+/// bounce で跳ねる間隔（秒）
+const BOUNCE_INTERVAL: f64 = 1.2;
+/// bounce の1回の跳ねの強さ（論理px/秒）。クリックのジャンプより小さめ
+const BOUNCE_SPEED: f64 = 320.0;
+/// edge_flail で、画面のはしからこれだけ内側で止まる（論理px）
+const EDGE_INSET: f64 = 24.0;
+/// edge_flail で、はしへ向かう速さの倍率（あわてている感じを出す）
+const FLAIL_WALK_MULT: f64 = 1.5;
+
 /// どこに立っているか
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ground {
@@ -147,6 +171,17 @@ pub struct Pet {
     drag_v: (f64, f64),
     /// 床にいる時間（長くなったら、ウィンドウに乗りにいく）
     floor_time: f64,
+    /// ドパる・セロる中の動き。set_act で変える
+    pub act: Act,
+    /// bounce の次の跳ねまでの秒数
+    act_timer: f64,
+    /// edge_flail で向かっている x（キャラの左上）。着いたら None
+    target_x: Option<f64>,
+    /// edge_flail ではしに着いたか
+    at_edge: bool,
+    /// つかまれている間に act が変わったら true。準備（ジャンプ・目標 x 決め）は、
+    /// 離して地面に降りたあとの step でやる（つかまれたまま跳んだり目標を決めたりしないため）
+    act_pending: bool,
     rng: XorShift,
 }
 
@@ -166,6 +201,11 @@ impl Pet {
             drag_prev: (x, y),
             drag_v: (0.0, 0.0),
             floor_time: 0.0,
+            act: Act::None,
+            act_timer: 0.0,
+            target_x: None,
+            at_edge: false,
+            act_pending: false,
             rng: XorShift::new(seed),
         }
     }
@@ -181,6 +221,129 @@ impl Pet {
     /// 画面に置く位置（整数に丸める）
     pub fn pos(&self) -> (i32, i32) {
         (self.x.round() as i32, self.y.round() as i32)
+    }
+
+    // ───────── ドパる・セロるの動き ─────────
+
+    /// 特別な動きを変える。同じ動きのまま毎フレーム呼んでもよい（変わったときだけ準備する）
+    pub fn set_act(&mut self, act: Act, world: &World, t: &Tuning) {
+        if act == self.act {
+            return;
+        }
+        self.act = act;
+        self.target_x = None;
+        self.at_edge = false;
+        if self.mode == Mode::Dragged {
+            // つかまれている間は act だけ覚えておく。ここで jump_to_nearest や目標 x を決めると、
+            // 離した場所とずれた目標に向かったり、跳べずに準備が空振りしたりするため
+            self.act_pending = true;
+            return;
+        }
+        self.prepare_act(world, t);
+    }
+
+    /// act が変わったときの準備（set_act か、離したあとの step から呼ぶ）
+    fn prepare_act(&mut self, world: &World, t: &Tuning) {
+        self.act_pending = false;
+        self.target_x = None;
+        self.at_edge = false;
+        self.act_timer = BOUNCE_INTERVAL;
+        match self.act {
+            Act::Bounce => {
+                // 床にいたら近くのウィンドウへ。乗れるものが無ければ、その場で跳ねる
+                if !matches!(self.ground, Some(Ground::Window { .. })) && self.jump_to_nearest(world, t).is_none() {
+                    self.bounce_hop(t);
+                }
+            }
+            Act::EdgeFlail => {
+                // 床の左右のうち、近いほうのはしの少し内側をめざす
+                let f = world.floor;
+                let inset = EDGE_INSET * t.scale;
+                let mid = (f.left + f.right) as f64 / 2.0;
+                let tx = if self.center_x() < mid {
+                    f.left as f64 + inset
+                } else {
+                    f.right as f64 - self.w - inset
+                };
+                self.target_x = Some(tx.clamp(f.left as f64, (f.right as f64 - self.w).max(f.left as f64)));
+            }
+            Act::LieDown => {
+                // 乗れるウィンドウが無ければ、今いる場所（床）で寝そべる
+                if !matches!(self.ground, Some(Ground::Window { .. })) {
+                    let _ = self.jump_to_nearest(world, t);
+                }
+            }
+            Act::Stay => {}
+            Act::None => {
+                // ふつうに戻る。歩いている途中の向きのまま、少し休んでから動き出す
+                if self.mode != Mode::Fall && self.mode != Mode::Dragged {
+                    self.start_idle(0.8);
+                }
+            }
+        }
+    }
+
+    /// React に送る特別な見た目。"flail"（はしでじたばた）| "lie"（寝そべる）| "bounce"、なければ None
+    pub fn act_view(&self) -> Option<&'static str> {
+        match self.act {
+            Act::EdgeFlail if self.at_edge => Some("flail"),
+            Act::LieDown if self.mode != Mode::Fall && self.mode != Mode::Dragged => Some("lie"),
+            Act::Bounce => Some("bounce"),
+            _ => None,
+        }
+    }
+
+    /// bounce の小さな跳ね。横には動かないので、同じふちに着地し直す
+    fn bounce_hop(&mut self, t: &Tuning) {
+        self.vy = -BOUNCE_SPEED * t.scale;
+        self.vx = 0.0;
+        self.mode = Mode::Fall;
+        self.ground = None;
+    }
+
+    /// 地面にいるときの、特別な動きの1ステップ
+    fn step_act(&mut self, dt: f64, world: &World, t: &Tuning) {
+        let on_window = matches!(self.ground, Some(Ground::Window { .. }));
+        let rest = if on_window { Mode::Sit } else { Mode::Idle };
+        match self.act {
+            Act::Bounce => {
+                self.mode = Mode::Idle;
+                self.act_timer -= dt;
+                if self.act_timer <= 0.0 {
+                    self.act_timer = BOUNCE_INTERVAL;
+                    self.bounce_hop(t);
+                }
+            }
+            Act::EdgeFlail => {
+                let Some(tx) = self.target_x else {
+                    self.mode = Mode::Idle; // 着いた：その場でじたばた（見た目は React 側）
+                    return;
+                };
+                let dx = tx - self.x;
+                let step = WALK_SPEED * t.speed_mult.max(1.0) * FLAIL_WALK_MULT * t.scale * dt;
+                if dx.abs() <= step {
+                    self.x = tx;
+                    self.target_x = None;
+                    self.at_edge = true;
+                    self.mode = Mode::Idle;
+                    return;
+                }
+                self.facing = if dx > 0.0 { 1 } else { -1 };
+                self.x += self.facing as f64 * step;
+                self.mode = Mode::Walk;
+                // ウィンドウの上にいたら、ふちから降りて床へ向かう（引き返さない）
+                if let Some(Ground::Window { id, .. }) = self.ground {
+                    if let Some((_, w)) = world.find(id) {
+                        let cx = self.center_x();
+                        if cx < w.rect.left as f64 || cx >= w.rect.right as f64 {
+                            self.start_fall();
+                        }
+                    }
+                }
+            }
+            Act::LieDown | Act::Stay => self.mode = rest,
+            Act::None => {}
+        }
     }
 
     // ───────── つかむ・はなす ─────────
@@ -252,6 +415,11 @@ impl Pet {
         let dt = dt.clamp(0.0, 0.1); // 処理が止まっていても一気にワープしないように
         if self.mode == Mode::Dragged {
             return; // 位置は drag_to で決まる
+        }
+        // つかまれている間に変わった act の準備は、離して地面に降りてから始める
+        // （落ちている途中に近くのウィンドウへ跳ぶと、投げた勢いが消えて不自然なため）
+        if self.act_pending && self.mode != Mode::Fall {
+            self.prepare_act(world, t);
         }
         // ① 足場（床・ウィンドウ）が動いた・消えた・縮んだのに合わせる。フレームに1回だけ
         if self.mode != Mode::Fall {
@@ -381,6 +549,11 @@ impl Pet {
 
     /// 地面（床かウィンドウの上）にいるとき。足場の変化は follow_ground が先に済ませている
     fn step_grounded(&mut self, dt: f64, world: &World, t: &Tuning) {
+        // ドパる・セロる中は、ふだんの「歩く・休む・跳び乗る」をしない
+        if self.act != Act::None && t.can_move {
+            self.floor_time = 0.0;
+            return self.step_act(dt, world, t);
+        }
         if !t.can_move {
             self.mode = if matches!(self.ground, Some(Ground::Window { .. })) { Mode::Sit } else { Mode::Idle };
             return;
@@ -974,5 +1147,198 @@ mod tests {
         run(&mut pet, &world, &t, 30);
         assert_eq!(pet.jump_to_nearest(&world, &t), None);
         assert_eq!(pet.explain(&world, 0), "上すぎる（最大化など。乗ると頭が画面からはみ出す）");
+    }
+
+    // ───────── ドパる・セロるの動き ─────────
+
+    /// 床に立たせたペット
+    fn on_floor(x: f64, seed: u64) -> Pet {
+        let mut pet = Pet::new(x, 968.0, 72.0, 72.0, seed);
+        pet.ground = Some(Ground::Floor);
+        pet.mode = Mode::Idle;
+        pet
+    }
+
+    #[test]
+    fn はしでじたばた_近いほうのはしまで歩いて止まる() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning::default();
+        // 左寄りにいる → 左はし
+        let mut pet = on_floor(600.0, 1);
+        pet.set_act(Act::EdgeFlail, &world, &t);
+        assert_eq!(pet.act_view(), None, "着くまでは じたばた しない");
+        run(&mut pet, &world, &t, 30 * 10);
+        assert_eq!(pet.x, 24.0);
+        assert_eq!(pet.act_view(), Some("flail"));
+        // 着いたら動かない
+        run(&mut pet, &world, &t, 60);
+        assert_eq!(pet.x, 24.0);
+        // 右寄りにいる → 右はし
+        let mut pet = on_floor(1500.0, 2);
+        pet.set_act(Act::EdgeFlail, &world, &t);
+        run(&mut pet, &world, &t, 30 * 10);
+        assert_eq!(pet.x, 1920.0 - 72.0 - 24.0);
+        assert_eq!(pet.facing, 1);
+    }
+
+    #[test]
+    fn はしでじたばた_ウィンドウの上からでも床のはしへ行く() {
+        let world = World { floor: floor(), windows: vec![win(7, 200, 500, 900, 900)] };
+        let t = Tuning::default();
+        let mut pet = Pet::new(500.0, 0.0, 72.0, 72.0, 3);
+        assert!(run_until(&mut pet, &world, &t, 120, 7));
+        pet.set_act(Act::EdgeFlail, &world, &t);
+        run(&mut pet, &world, &t, 30 * 15);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+        assert_eq!(pet.x, 24.0);
+    }
+
+    #[test]
+    fn ぴょんぴょん_近くのウィンドウに乗って跳ね続ける() {
+        let world = World { floor: floor(), windows: vec![win(5, 100, 600, 900, 900)] };
+        let t = Tuning::default();
+        let mut pet = on_floor(400.0, 4);
+        pet.set_act(Act::Bounce, &world, &t);
+        assert!(run_until(&mut pet, &world, &t, 90, 5), "ウィンドウに乗らなかった");
+        let x = pet.x;
+        // 3秒のあいだに、跳ねて（空中に出て）同じウィンドウに戻る
+        let mut hopped = false;
+        for _ in 0..90 {
+            pet.step(DT, &world, &t);
+            if pet.mode == Mode::Fall {
+                hopped = true;
+            }
+        }
+        assert!(hopped, "跳ねなかった");
+        assert!(run_until(&mut pet, &world, &t, 60, 5), "同じウィンドウに戻らなかった");
+        assert_eq!(pet.x, x, "横には動かない");
+        assert_eq!(pet.act_view(), Some("bounce"));
+    }
+
+    #[test]
+    fn ぴょんぴょん_乗れるウィンドウが無ければその場で跳ねる() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning::default();
+        let mut pet = on_floor(400.0, 5);
+        pet.set_act(Act::Bounce, &world, &t);
+        assert_eq!(pet.mode, Mode::Fall, "すぐ跳ねる");
+        let mut lowest_head = f64::MAX;
+        for _ in 0..90 {
+            pet.step(DT, &world, &t);
+            lowest_head = lowest_head.min(pet.y);
+            assert_eq!(pet.x, 400.0);
+        }
+        assert!(lowest_head < 968.0 - 10.0, "跳ねていない");
+    }
+
+    #[test]
+    fn 寝そべる_ウィンドウに乗って動かない() {
+        let world = World { floor: floor(), windows: vec![win(6, 100, 600, 900, 900)] };
+        let t = Tuning { speed_mult: 3.0, ..Tuning::default() };
+        let mut pet = on_floor(400.0, 6);
+        pet.set_act(Act::LieDown, &world, &t);
+        assert!(run_until(&mut pet, &world, &t, 90, 6), "ウィンドウに乗らなかった");
+        let x = pet.x;
+        for _ in 0..30 * 20 {
+            pet.step(DT, &world, &t);
+            assert_eq!(pet.x, x);
+            assert!(matches!(pet.ground, Some(Ground::Window { id: 6, .. })));
+        }
+        assert_eq!(pet.act_view(), Some("lie"));
+    }
+
+    #[test]
+    fn 寝そべる_乗れるウィンドウが無ければ床で寝そべる() {
+        let world = World { floor: floor(), windows: vec![win(3, 0, 0, 1920, 1040)] }; // 最大化だけ
+        let t = Tuning::default();
+        let mut pet = on_floor(400.0, 7);
+        pet.set_act(Act::LieDown, &world, &t);
+        run(&mut pet, &world, &t, 30 * 20);
+        assert_eq!(pet.x, 400.0);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+        assert_eq!(pet.act_view(), Some("lie"));
+    }
+
+    #[test]
+    fn その場で止まる_そして元に戻ると歩き出す() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning { speed_mult: 2.0, ..Tuning::default() };
+        let mut pet = on_floor(800.0, 8);
+        pet.set_act(Act::Stay, &world, &t);
+        run(&mut pet, &world, &t, 30 * 20);
+        assert_eq!(pet.x, 800.0);
+        assert_eq!(pet.act_view(), None);
+        // 元に戻す → そのうち歩く（床に飽きたら跳び乗りもするが、ウィンドウが無いので歩くだけ）
+        pet.set_act(Act::None, &world, &t);
+        run(&mut pet, &world, &t, 30 * 20);
+        assert_ne!(pet.x, 800.0, "元に戻ったのに動かない");
+    }
+
+    #[test]
+    fn 同じ動きを何度設定しても準備はやり直さない() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning::default();
+        let mut pet = on_floor(600.0, 9);
+        pet.set_act(Act::EdgeFlail, &world, &t);
+        run(&mut pet, &world, &t, 30);
+        let x = pet.x;
+        // desktop_pet.rs は毎フレーム呼ぶ。そのたびに目標を置き直さないこと
+        pet.set_act(Act::EdgeFlail, &world, &t);
+        pet.step(DT, &world, &t);
+        assert!(pet.x < x, "左へ進み続ける");
+    }
+
+    #[test]
+    fn 一時停止中は特別な動きもしない() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning { can_move: false, ..Tuning::default() };
+        let mut pet = on_floor(600.0, 10);
+        pet.set_act(Act::EdgeFlail, &world, &t);
+        run(&mut pet, &world, &t, 30 * 5);
+        assert_eq!(pet.x, 600.0);
+    }
+
+    #[test]
+    fn つかまれている間に動きが変わっても準備は離してから() {
+        let world = World { floor: floor(), windows: vec![] };
+        let t = Tuning::default();
+        // 左寄りでつかむ → つかんだまま はしでじたばた が始まる
+        let mut pet = on_floor(600.0, 11);
+        pet.grab();
+        pet.set_act(Act::EdgeFlail, &world, &t);
+        assert_eq!(pet.mode, Mode::Dragged, "つかまれたまま");
+        assert_eq!(pet.act, Act::EdgeFlail, "act は変わる");
+        assert_eq!(pet.target_x, None, "目標はまだ決めない");
+        // 右寄りまで運んでから離す → 目標は離した場所から決まるので、右はしへ行く
+        for i in 0..10 {
+            pet.drag_to(600.0 + i as f64 * 100.0, 900.0, DT);
+            pet.step(DT, &world, &t);
+        }
+        assert_eq!(pet.mode, Mode::Dragged);
+        pet.drag_to(1500.0, 900.0, DT);
+        pet.drag_to(1500.0, 900.0, DT); // 勢いを消してから離す
+        pet.release(&t);
+        run(&mut pet, &world, &t, 30 * 15);
+        assert_eq!(pet.ground, Some(Ground::Floor));
+        assert_eq!(pet.x, 1920.0 - 72.0 - 24.0, "離した場所に近い右はしへ行く");
+        assert_eq!(pet.act_view(), Some("flail"));
+    }
+
+    #[test]
+    fn つかまれている間にぴょんぴょんになっても跳ばない() {
+        let world = World { floor: floor(), windows: vec![win(5, 100, 600, 900, 900)] };
+        let t = Tuning::default();
+        let mut pet = on_floor(400.0, 12);
+        pet.grab();
+        pet.set_act(Act::Bounce, &world, &t);
+        assert_eq!(pet.mode, Mode::Dragged, "つかまれたまま跳ばない");
+        for _ in 0..5 {
+            pet.drag_to(400.0, 968.0, DT);
+            pet.step(DT, &world, &t);
+        }
+        assert_eq!(pet.mode, Mode::Dragged);
+        pet.release(&t);
+        // 離したあと床に降りてから、近くのウィンドウへ乗りにいく
+        assert!(run_until(&mut pet, &world, &t, 120, 5), "離したあとにウィンドウへ乗らなかった");
     }
 }

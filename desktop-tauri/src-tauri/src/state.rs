@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::mischief::{Gauges, MischiefSettings};
 use crate::win32::WindowInfo;
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,6 +172,10 @@ pub struct Classification {
     pub hwnd: isize,
 }
 
+/// 自分（育成画面）を見ているときの reason。lib.rs でも「自分の画面か」の判定に使うので、
+/// 文字列を2か所に書いて食いちがわないように定数にしている
+pub const REASON_OWN_WINDOW: &str = "育成画面を見ている";
+
 pub fn classify_window(info: &WindowInfo) -> Classification {
     if info.idle_seconds >= 90.0 {
         return Classification {
@@ -198,7 +203,7 @@ pub fn classify_window(info: &WindowInfo) -> Classification {
     {
         return Classification {
             activity: "neutral".into(),
-            reason: "育成画面を見ている".into(),
+            reason: REASON_OWN_WINDOW.into(),
             process_name: info.process_name.clone(),
             window_title: info.window_title.clone(),
             hwnd: info.hwnd,
@@ -269,8 +274,17 @@ pub struct PetState {
     pub today_sero_sec: f64,
     pub today_dopa_sec: f64,
     pub today_neutral_sec: f64,
+    /// ドパる・セロる全体のオン/オフ（保存データの互換のため、昔の「フレネミー」の名前のまま）
     pub frenemy_enabled: bool,
+    /// ドパる・セロるした回数（同じく名前は昔のまま）
     pub frenemy_count: u64,
+    /// 初回の「本当にこの子を飼いますか？」で「はい」を押したか。
+    /// 前のバージョンの保存データには無いので false になり、一度だけ聞かれる
+    pub adopted: bool,
+    /// 刺激・落ち着きのゲージ（ドパる・セロるの元）
+    pub gauges: Gauges,
+    /// ドパる・セロるの設定（頻度・種類・ゲーム）
+    pub mischief: MischiefSettings,
     pub app_usage_sec: HashMap<String, f64>,
     pub persona_title: String,
     pub hobbies: Vec<String>,
@@ -290,6 +304,9 @@ impl Default for PetState {
             today_neutral_sec: 0.0,
             frenemy_enabled: true,
             frenemy_count: 0,
+            adopted: false,
+            gauges: Gauges::default(),
+            mischief: MischiefSettings::default(),
             app_usage_sec: HashMap::new(),
             persona_title: String::new(),
             hobbies: Vec::new(),

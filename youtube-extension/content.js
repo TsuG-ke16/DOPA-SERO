@@ -1,11 +1,9 @@
 const POLL_MS = 1000;
 
+// 動画の速さを変える・次の動画へ進む、はアプリの Debug タブのボタン（yt_command）で
+// 手動で送ったときだけ動かす。前は「ドパ寄りなら予告なしで自動で」やっていたが、
+// 「勝手に開かない・予告なしで操作しない」という方針に反するので、自動の部分は消した。
 let lastHandledCmdId = null;
-let lastUrl = location.href;
-let pageStaySec = 0;
-let nextAutoSpeedAt = 8;
-let nextAutoJumpAt = 16;
-let nextAutoShortScrollAt = 6;
 let toastTimer = null;
 
 function notifyTaskbarPet(message, accent = "#EC4899") {
@@ -68,7 +66,7 @@ function triggerSpeed2x(fromDebug = false) {
     return false;
   }
   video.playbackRate = 2.0;
-  showMiniToast("⚡ ドパガキが勝手に 2.0x 倍速 にしたよ！！");
+  showMiniToast("⚡ ドパガキが 2.0x 倍速 にしたよ！！");
   return true;
 }
 
@@ -138,7 +136,7 @@ function triggerPlayRecommended(fromDebug = false) {
     : null;
   const rawTitle = (titleEl && titleEl.textContent ? titleEl.textContent.trim() : "").slice(0, 26);
   const msg = rawTitle
-    ? `⚡ ドパガキがおすすめ動画を勝手に再生！「${rawTitle}…」`
+    ? `⚡ ドパガキがおすすめ動画を再生！「${rawTitle}…」`
     : "⚡ ドパガキ「飽きた！おすすめ動画いくぜ！！」";
 
   showMiniToast(msg);
@@ -180,15 +178,8 @@ function triggerScrollOrRecommend(fromDebug = false) {
       bubbles: true,
     })
   );
-  showMiniToast("⚡ ドパガキが勝手に次のショートへスクロールしたよ！！");
+  showMiniToast("⚡ ドパガキが次のショートへスクロールしたよ！！");
   return true;
-}
-
-function resetTimersForPage(isHyper) {
-  pageStaySec = 0;
-  nextAutoSpeedAt = isHyper ? 5 + Math.random() * 4 : 9 + Math.random() * 6;
-  nextAutoJumpAt = isHyper ? 12 + Math.random() * 8 : 20 + Math.random() * 12;
-  nextAutoShortScrollAt = isHyper ? 4 + Math.random() * 3 : 6 + Math.random() * 4;
 }
 
 function applyState({ rainbow, hyper }) {
@@ -209,13 +200,11 @@ async function poll() {
 
     let isDopa = false;
     let isHyper = false;
-    let frenemyOn = false;
 
     if (resp && resp.connected && resp.data) {
       const d = resp.data;
       isDopa = d.alignment === "dopa";
       isHyper = d.form_id === "final_dopa";
-      frenemyOn = Boolean(d.frenemy_enabled) && !d.paused;
 
       // Handle explicit debug command from desktop app
       if (d.yt_command && typeof d.yt_command.id === "number") {
@@ -238,40 +227,6 @@ async function poll() {
       rainbow: Boolean(stored.forceRainbow) || isDopa,
       hyper: Boolean(stored.forceRainbow) || isHyper,
     });
-
-    // Detect SPA navigation on YouTube (new video / new short)
-    if (location.href !== lastUrl) {
-      lastUrl = location.href;
-      resetTimersForPage(isHyper);
-    }
-
-    // Automatic Dopagaki pranks while on YouTube (only when tab is visible)
-    if (isDopa && frenemyOn && document.visibilityState === "visible") {
-      pageStaySec += POLL_MS / 1000;
-
-      if (isShortsPage()) {
-        if (pageStaySec >= nextAutoShortScrollAt) {
-          triggerScrollOrRecommend(false);
-          resetTimersForPage(isHyper);
-        }
-      } else if (location.pathname.startsWith("/watch")) {
-        const video = getActiveVideo();
-        if (video && !video.paused && video.playbackRate < 2.0 && pageStaySec >= nextAutoSpeedAt) {
-          triggerSpeed2x(false);
-          nextAutoSpeedAt = pageStaySec + (isHyper ? 10 : 18);
-        }
-        if (pageStaySec >= nextAutoJumpAt) {
-          triggerPlayRecommended(false);
-          resetTimersForPage(isHyper);
-        }
-      } else {
-        // Home / feed / search page: automatically click a recommended video!
-        if (pageStaySec >= nextAutoJumpAt * 0.5) {
-          triggerPlayRecommended(false);
-          resetTimersForPage(isHyper);
-        }
-      }
-    }
   } catch (_err) {
     // Ignore when extension reloads
   }

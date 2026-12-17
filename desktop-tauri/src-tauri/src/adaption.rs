@@ -378,6 +378,9 @@ pub struct AdaptionAdvice {
     pub hobbies: Vec<String>,
     pub dialogue: String,
     pub frenemy_line: String,
+    // Adaption の返答には入ってくるので読み取りは残しているが、今は使わない。
+    // 古いフレネミーの自動発動の間隔だったもので、ドパる・セロるの間隔は mischief.rs の頻度設定で決めるため
+    #[allow(dead_code)]
     pub frenemy_cooldown_sec: Option<f64>,
 }
 
