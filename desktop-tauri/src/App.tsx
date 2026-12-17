@@ -10,13 +10,24 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Heart } from "lucide-react";
+import { BarChart3, Clock, Gift, Heart, MapPin, Sparkles, X } from "lucide-react";
 import { fetchStatus, sendAction } from "./api";
 import type { ItemSummary, LookId, PetStatus } from "./types";
 import { AdoptScreen } from "./components/AdoptScreen";
 import { DebugPanel } from "./components/DebugPanel";
+import { FocusReportModal } from "./components/FocusReportModal";
 import { PetSprite } from "./pet/PetSprite";
 import { GlassBox, useLookClock } from "./room/Glass";
+import { RoomDecor, SleepZzz, WindowSkyOverlay } from "./room/RoomDecor";
+import {
+  TIME_ROOM_OVERLAY,
+  TIME_SKY,
+  getTimePhase,
+  isPetSleeping,
+  sleepLine,
+  type TimeOverride,
+  type TimePhase,
+} from "./room/timeOfDay";
 import {
   FONT_DOT,
   FONT_UI,
@@ -27,7 +38,6 @@ import {
   PLAIN_GLASS,
   ROOM_IMG,
   ROOM_LINE,
-  SKY,
   WALL,
   asLook,
   bulbLight,
@@ -51,9 +61,19 @@ const LINE_MS = 9000;
 export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [closetOpen, setClosetOpen] = useState(false);
+  const [panelMode, setPanelMode] = useState<"focus" | "report" | null>(null);
   const [debugOpen, setDebugOpen] = useState(false);
+  const [timeOverride, setTimeOverride] = useState<TimeOverride>("auto");
+  const [hour, setHour] = useState(() => new Date().getHours());
   /** 部屋の下に少しだけ出すお知らせ（出かけられなかったときなど） */
   const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = setInterval(() => setHour(new Date().getHours()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  const phase: TimePhase = timeOverride === "auto" ? getTimePhase(hour) : timeOverride;
 
   const refresh = async () => {
     const s = await fetchStatus();
@@ -142,9 +162,30 @@ export default function App() {
           </div>
           <div className="flex items-center gap-1.5">
             {status && !needsAdopt && (
-              <RoundButton onClick={openSettings} title="せってい" dot={!!status.update_info?.available}>
-                <GearIcon />
-              </RoundButton>
+              <>
+                <RoundButton
+                  onClick={() => {
+                    setClosetOpen(false);
+                    setPanelMode((m) => (m === "focus" ? null : "focus"));
+                  }}
+                  title="いっしょに集中（YouTubeブロック）"
+                  dot={!!status.focus?.active}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                </RoundButton>
+                <RoundButton
+                  onClick={() => {
+                    setClosetOpen(false);
+                    setPanelMode((m) => (m === "report" ? null : "report"));
+                  }}
+                  title="きろく（1週間レポート＆アプリ分類）"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                </RoundButton>
+                <RoundButton onClick={openSettings} title="せってい" dot={!!status.update_info?.available}>
+                  <GearIcon />
+                </RoundButton>
+              </>
             )}
             <RoundButton onClick={closeWindow} title="とじる">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
@@ -172,11 +213,15 @@ export default function App() {
             <Room
               status={status}
               look={look}
+              phase={phase}
               a={a}
               bob={bob}
               closetOpen={closetOpen}
+              focusOpen={panelMode === "focus"}
               onKid={handleKid}
               onCloset={() => setClosetOpen(true)}
+              onFocus={() => setPanelMode("focus")}
+              onReport={() => setPanelMode("report")}
               onNote={setNote}
               onRefresh={refresh}
             />
@@ -184,6 +229,18 @@ export default function App() {
 
           {status && !needsAdopt && closetOpen && (
             <Closet status={status} look={look} bob={bob} onClose={() => setClosetOpen(false)} onRefresh={refresh} onNote={setNote} />
+          )}
+
+          {status && !needsAdopt && panelMode && (
+            <FocusReportModal
+              mode={panelMode}
+              status={status}
+              look={look}
+              bob={bob}
+              onChangeMode={setPanelMode}
+              onClose={() => setPanelMode(null)}
+              onRefresh={refresh}
+            />
           )}
 
           {/* お知らせ（ひとやすみ中はずっと出しておく） */}
@@ -197,7 +254,15 @@ export default function App() {
           )}
         </div>
 
-        {debugOpen && status && <DebugPanel status={status} onStatus={setStatus} onHide={() => setDebugOpen(false)} />}
+        {debugOpen && status && (
+          <DebugPanel
+            status={status}
+            onStatus={setStatus}
+            onHide={() => setDebugOpen(false)}
+            timeOverride={timeOverride}
+            onTimeOverride={setTimeOverride}
+          />
+        )}
       </GlassBox>
     </div>
   );
@@ -208,31 +273,64 @@ export default function App() {
 function Room({
   status,
   look,
+  phase,
   a,
   bob,
   closetOpen,
+  focusOpen,
   onKid,
   onCloset,
+  onFocus,
+  onReport,
   onNote,
   onRefresh,
 }: {
   status: PetStatus;
   look: LookId;
+  phase: TimePhase;
   a: number;
   bob: number;
   closetOpen: boolean;
+  focusOpen: boolean;
   onKid: () => void;
   onCloset: () => void;
+  onFocus: () => void;
+  onReport: () => void;
   onNote: (s: string) => void;
   onRefresh: () => Promise<void>;
 }) {
   const away = !!status.explore;
+  const sleeping = !away && !status.desktop_pet_shown && isPetSleeping(phase, look, !!status.focus?.active);
   const [screenBg, screenGlow] = screenLight(look, a);
   const [tintMul, tintAdd] = roomTint(look, a);
+  const timeOverlay = TIME_ROOM_OVERLAY[phase];
   const dj = dopaJar(look, a);
   const sj = seroJar(look);
-  const line = useRoomLine(status, look);
+  const rawLine = useRoomLine(status, look);
+  const line = sleeping
+    ? sleepLine(look)
+    : phase === "late_night" && look === "dopa_max"
+      ? "まだ寝ない！あと1本だけ…"
+      : rawLine;
   const [going, setGoing] = useState(false);
+  const [curtainClosed, setCurtainClosed] = useState(() => {
+    try {
+      return window.localStorage.getItem("dopa_sero_curtain_closed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCurtain = () => {
+    setCurtainClosed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("dopa_sero_curtain_closed", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // マウスカーソルの方を向いて眺める + 多彩なモーション（なでられ喜び・伸び・きょろきょろ・ぴょんっ）
   const [facing, setFacing] = useState<1 | -1>(1);
@@ -337,18 +435,100 @@ function Room({
       onMouseLeave={handleRoomMouseLeave}
     >
       {/* 部屋の絵の下にしく層（まどの外、モニターの画面、びんの中身）。部屋の絵のその場所はすけている */}
-      <div className="absolute" style={{ left: 212, top: 44, width: 140, height: 108, background: SKY[look] }} />
-      <div className="absolute" style={{ left: 512, top: 168, width: 84, height: 56, background: screenBg, boxShadow: screenGlow }} />
+      <div className="absolute overflow-hidden" style={{ left: 212, top: 44, width: 140, height: 108, background: TIME_SKY[phase] }}>
+        <WindowSkyOverlay phase={phase} />
+      </div>
+      <div
+        className="absolute flex flex-col items-center justify-center transition-all duration-300"
+        style={{
+          left: 512,
+          top: 168,
+          width: 84,
+          height: 56,
+          background: status.focus?.active
+            ? "#0b2e26"
+            : focusOpen
+              ? "linear-gradient(135deg, #34d399 0%, #a7f3d0 55%, #ecfdf5 100%)"
+              : screenBg,
+          boxShadow:
+            status.focus?.active || focusOpen
+              ? "0 0 22px 4px rgba(52, 211, 153, 0.85), inset 0 0 12px rgba(255, 255, 255, 0.45)"
+              : screenGlow,
+        }}
+      >
+        {status.focus?.active && (
+          <>
+            <span
+              className="text-[13px] font-bold leading-none tabular-nums"
+              style={{ color: "#6ee7b7", fontFamily: FONT_DOT }}
+            >
+              {String(Math.floor(status.focus.remaining_sec / 60)).padStart(2, "0")}:
+              {String(status.focus.remaining_sec % 60).padStart(2, "0")}
+            </span>
+            <span
+              className="text-[9px] font-bold mt-0.5 leading-none"
+              style={{ color: status.focus.paused ? "#fde68a" : "#a7f3d0", fontFamily: FONT_UI }}
+            >
+              {status.focus.paused ? "ひとやすみ" : "もくもく中"}
+            </span>
+          </>
+        )}
+      </div>
+      {(focusOpen || status.focus?.active) && (
+        <div
+          className="absolute pointer-events-none"
+          style={{
+            left: 482,
+            top: 146,
+            width: 144,
+            height: 108,
+            background: "radial-gradient(circle, rgba(110, 231, 183, 0.34) 0%, rgba(16, 185, 129, 0) 70%)",
+          }}
+        />
+      )}
       <Jar x={524} value={status.dopa_pt} fill={dj} />
       <Jar x={572} value={status.sero_pt} fill={sj} />
 
       <img src={ROOM_IMG.room} alt="" draggable={false} className="pixelated absolute left-0 top-0" style={{ width: ROOM_W, height: ROOM_H }} />
-      {away && <OpenDoorOutside look={look} />}
+      {curtainClosed && (
+        <img
+          src={ROOM_IMG.curtainClosed}
+          alt=""
+          draggable={false}
+          className="pixelated absolute left-0 top-0 pointer-events-none"
+          style={{ width: ROOM_W, height: ROOM_H }}
+        />
+      )}
+      {away && <OpenDoorOutside phase={phase} />}
       {closetOpen && <OpenClosetOverlay />}
 
-      {/* 部屋ぜんたいの明かり */}
+      {/* 案A：ドパ寄り・セロ寄りごとの部屋内装小物 */}
+      <RoomDecor look={look} a={a} />
+
+      {/* 部屋ぜんたいの明かり（見た目＋時間帯） */}
       <div className="absolute inset-0 pointer-events-none" style={{ background: tintMul, mixBlendMode: "multiply" }} />
       {tintAdd !== "none" && <div className="absolute inset-0 pointer-events-none" style={{ background: tintAdd, mixBlendMode: "screen" }} />}
+      {timeOverlay.bg !== "transparent" && (
+        <div
+          className="absolute inset-0 pointer-events-none transition-colors duration-700"
+          style={{ background: timeOverlay.bg, mixBlendMode: timeOverlay.blend }}
+        />
+      )}
+      {curtainClosed && (
+        <div
+          className="absolute inset-0 pointer-events-none transition-opacity duration-300"
+          style={{ background: "rgba(32, 22, 54, 0.14)" }}
+        />
+      )}
+      {phase === "late_night" && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              "radial-gradient(circle at 310px 300px, rgba(254, 240, 178, 0.16) 0%, rgba(15, 23, 42, 0) 44%)",
+          }}
+        />
+      )}
 
       {/* 天井の電球 */}
       {Array.from({ length: 15 }, (_, i) => {
@@ -371,14 +551,39 @@ function Room({
         );
       })}
 
-      {/* びんのラベル（数字） */}
-      <JarLabel center={542} text={`ドパ ${status.dopa_pt}`} />
-      <JarLabel center={590} text={`セロ ${status.sero_pt}`} />
+      {/* びんのラベル（ホバー時だけ表示） */}
+      <div className="group absolute" style={{ left: 520, top: 32, width: 92, height: 82 }}>
+        <JarLabel center={22} text={`ドパ ${status.dopa_pt}`} />
+        <JarLabel center={70} text={`セロ ${status.sero_pt}`} />
+      </div>
 
       {/* クローゼット */}
       <Hotspot left={14} top={36} width={154} height={312} title="きがえる" onClick={onCloset}>
         <Tag top={150} maxWidth={146}>
           きがえる
+        </Tag>
+      </Hotspot>
+
+      {/* 窓・カーテン（クリックで開閉。ホバー文字は出さない） */}
+      <button
+        type="button"
+        onClick={toggleCurtain}
+        aria-label={curtainClosed ? "カーテンをあける" : "カーテンをしめる"}
+        className="absolute bg-transparent border-0 p-0 cursor-pointer"
+        style={{ left: 188, top: 30, width: 186, height: 128 }}
+      />
+
+      {/* 棚の上の本（クリックできろく） */}
+      <Hotspot left={460} top={42} width={60} height={70} title="きろく" onClick={onReport}>
+        <Tag top={18} maxWidth={76}>
+          きろく
+        </Tag>
+      </Hotspot>
+
+      {/* パソコンの画面（クリックでいっしょに集中） */}
+      <Hotspot left={500} top={156} width={108} height={84} title="いっしょに集中" onClick={onFocus}>
+        <Tag top={24} maxWidth={112}>
+          {status.focus?.active ? "もくもく中" : "いっしょに集中"}
         </Tag>
       </Hotspot>
 
@@ -430,21 +635,25 @@ function Room({
           <button
             type="button"
             onClick={handleKidClick}
-            title="なでる"
-            className="absolute cursor-pointer bg-transparent border-0 p-0"
-            style={{ left: 384, top: 236, width: 128, height: 128 }}
+            title={sleeping ? "すやすや寝てるよ（クリックでなでる）" : "なでる"}
+            className="absolute cursor-pointer bg-transparent border-0 p-0 transition-all duration-500"
+            style={{ left: sleeping ? 286 : 384, top: sleeping ? 244 : 236, width: 128, height: 128 }}
           >
-            <div className={`w-full h-full ${motionClass}`}>
+            <div className={`w-full h-full ${sleeping ? "animate-pulse" : motionClass}`} style={sleeping ? { animationDuration: "3.4s" } : undefined}>
               <PetSprite
                 lookId={look}
-                frame={bob}
+                frame={sleeping ? 0 : bob}
                 worn={status.worn}
+                customSkins={status.custom_skins}
                 alt="この子"
                 className="w-full h-full"
                 style={{
-                  transform: `rotate(${gazeTilt.toFixed(1)}deg) scaleY(${gazeStretch}) scaleX(${facing})`,
+                  transform: sleeping
+                    ? "rotate(-9deg) scaleY(0.92) scaleX(0.96)"
+                    : `rotate(${gazeTilt.toFixed(1)}deg) scaleY(${gazeStretch}) scaleX(${facing})`,
                   transformOrigin: "50% 100%",
-                  transition: "transform 160ms ease-out",
+                  transition: "transform 220ms ease-out",
+                  filter: sleeping ? "brightness(0.88)" : undefined,
                 }}
               />
             </div>
@@ -456,25 +665,26 @@ function Room({
               />
             ))}
           </button>
-          {line && (
+          {sleeping && <SleepZzz left={374} top={242} />}
+          {line && !status.souvenir && (
             <div
-              className="absolute text-center px-2.5 py-1.5 pointer-events-none"
+              className="absolute z-15 text-center px-3 py-1.5 pointer-events-none"
               style={{
-                left: 372,
-                top: 188,
-                width: 152,
+                left: sleeping ? 350 : 448,
+                top: sleeping ? 226 : 220,
+                minWidth: 136,
+                maxWidth: 256,
+                width: "max-content",
                 fontFamily: FONT_DOT,
-                fontSize: 14,
-                lineHeight: 1.3,
-                background: "rgba(255, 255, 255, 0.86)",
-                borderRadius: 12,
-                boxShadow: "0 4px 12px rgba(36, 28, 58, 0.18)",
-                transform: "translateY(-100%)",
-                // 長いセリフは2行までにして、それより後は「…」にする
-                display: "-webkit-box",
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: "vertical",
-                overflow: "hidden",
+                fontSize: 13,
+                lineHeight: 1.42,
+                background: sleeping ? "rgba(226, 232, 240, 0.92)" : "rgba(255, 255, 255, 0.92)",
+                borderRadius: 14,
+                boxShadow: "0 4px 14px rgba(36, 28, 58, 0.20)",
+                transform: "translate(-50%, -100%)",
+                color: INK,
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
               }}
             >
               {line}
@@ -482,17 +692,80 @@ function Room({
           )}
         </>
       )}
+
+      {/* おでかけの土産話カード（帰還時に Adaption が生成した話を表示） */}
+      {!away && status.souvenir && (
+        <div
+          className="absolute z-20 rounded-2xl px-3.5 py-2.5"
+          style={{
+            left: 176,
+            top: 22,
+            width: 288,
+            background: "rgba(255, 255, 255, 0.92)",
+            backdropFilter: "blur(10px)",
+            boxShadow: "0 10px 26px rgba(36, 28, 58, 0.22)",
+            border: "1px solid rgba(255, 255, 255, 0.8)",
+            color: INK,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold truncate"
+                style={{
+                  background: status.souvenir.side === "dopa" ? "#fce7f3" : "#d1fae5",
+                  color: status.souvenir.side === "dopa" ? "#be185d" : "#047857",
+                }}
+              >
+                <MapPin className="w-3 h-3 shrink-0" />
+                {status.souvenir.place}
+              </span>
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 shrink-0">
+                <Gift className="w-2.5 h-2.5" />
+                {status.souvenir.item_name}
+              </span>
+              {status.souvenir.source === "adaption" && (
+                <span
+                  title="Adaption AI が生成した土産話"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-100 text-indigo-700 shrink-0"
+                >
+                  <Sparkles className="w-2.5 h-2.5" />
+                  AI
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                sendAction("dismiss_souvenir").then(() => onRefresh()).catch(() => {});
+              }}
+              title="とじる"
+              className="p-0.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <p className="text-[12.5px] font-bold leading-snug" style={{ fontFamily: FONT_DOT }}>
+            {status.souvenir.text}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
 
-/** 外出中に開いたドアから外の景色（空・雲/星・丘・小道）を見せる */
-function OpenDoorOutside({ look }: { look: LookId }) {
-  const isNight = look === "dopa_max";
-  const hillBack = isNight ? "#2a1b54" : look === "dopa" ? "#7cd9a8" : "#6ecf95";
-  const hillFront = isNight ? "#3a256e" : look === "dopa" ? "#56c78d" : "#4db87d";
-  const pathColor = isNight ? "#7c5cf5" : "#f3dfba";
-  const beamColor = isNight ? "rgba(167, 139, 250, 0.28)" : "rgba(255, 241, 178, 0.42)";
+/** 外出中に開いたドアから今の時間帯に合わせた外の景色（空・雲/夕日/月星・丘・小道）を見せる */
+function OpenDoorOutside({ phase }: { phase: TimePhase }) {
+  const isNight = phase === "night" || phase === "late_night";
+  const isEvening = phase === "evening";
+  const hillBack = isNight ? "#1f1d4a" : isEvening ? "#8e5a7a" : "#6ecf95";
+  const hillFront = isNight ? "#2a275e" : isEvening ? "#6e4868" : "#4db87d";
+  const pathColor = isNight ? "#52588c" : isEvening ? "#e0a98d" : "#f3dfba";
+  const beamColor = isNight
+    ? "rgba(165, 180, 252, 0.22)"
+    : isEvening
+      ? "rgba(255, 184, 122, 0.36)"
+      : "rgba(255, 241, 178, 0.42)";
 
   return (
     <div className="absolute inset-0 pointer-events-none">
@@ -516,7 +789,7 @@ function OpenDoorOutside({ look }: { look: LookId }) {
             top: 12,
             width: 88,
             height: 288,
-            background: SKY[look],
+            background: TIME_SKY[phase],
             boxShadow: "inset 0 0 0 4px #1d1630",
           }}
         >
@@ -524,16 +797,24 @@ function OpenDoorOutside({ look }: { look: LookId }) {
             {isNight ? (
               <>
                 {/* 夜の三日月と星 */}
-                <rect x="13" y="6" width="4" height="4" fill="#ffe14d" />
-                <rect x="15" y="6" width="2" height="3" fill="#1b1240" />
+                <rect x="13" y="6" width="4" height="4" fill="#fef08a" />
+                <rect x="15" y="6" width="2" height="3" fill="#141b40" />
                 <rect x="6" y="10" width="1" height="1" fill="#ffffff" />
-                <rect x="18" y="15" width="1" height="1" fill="#23c8ff" />
-                <rect x="9" y="18" width="1" height="1" fill="#ff7ab6" />
+                <rect x="18" y="15" width="1" height="1" fill="#bae6fd" />
+                <rect x="9" y="18" width="1" height="1" fill="#fef08a" />
                 <rect x="14" y="23" width="1" height="1" fill="#ffffff" />
+              </>
+            ) : isEvening ? (
+              <>
+                {/* 夕方の沈む太陽と夕焼け雲 */}
+                <rect x="12" y="24" width="5" height="5" fill="#ffe082" />
+                <rect x="13" y="23" width="3" height="7" fill="#fff0b3" />
+                <rect x="4" y="14" width="7" height="2" fill="#ffb8a2" opacity="0.88" />
+                <rect x="11" y="19" width="7" height="2" fill="#ff9ea8" opacity="0.85" />
               </>
             ) : (
               <>
-                {/* 昼の太陽とピクセル雲 */}
+                {/* 朝・昼の太陽とピクセル雲 */}
                 <rect x="14" y="6" width="4" height="4" fill="#ffe14d" />
                 <rect x="13" y="7" width="6" height="2" fill="#ffe14d" />
                 <rect x="15" y="5" width="2" height="6" fill="#ffe14d" />
@@ -548,8 +829,8 @@ function OpenDoorOutside({ look }: { look: LookId }) {
             <rect x="3" y="45" width="16" height="3" fill={hillBack} />
             {/* 小さなピクセルの木 */}
             <rect x="15" y="41" width="2" height="6" fill="#7c4d32" />
-            <rect x="13" y="36" width="6" height="5" fill={isNight ? "#4f46e5" : "#2fa866"} />
-            <rect x="14" y="34" width="4" height="2" fill={isNight ? "#6366f1" : "#3ec27a"} />
+            <rect x="13" y="36" width="6" height="5" fill={isNight ? "#3730a3" : isEvening ? "#6b4f6e" : "#2fa866"} />
+            <rect x="14" y="34" width="4" height="2" fill={isNight ? "#4f46e5" : isEvening ? "#8a5c7e" : "#3ec27a"} />
             {/* 手前の草地 */}
             <rect x="0" y="54" width="22" height="18" fill={hillFront} />
             {/* 外へ続く小道 */}
@@ -591,98 +872,16 @@ function OpenDoorOutside({ look }: { look: LookId }) {
   );
 }
 
-/** きがえ選択中に開くクローゼット（ロッカー）のドット絵オーバーレイ */
+/** きがえ選択中に開くクローゼット（ロッカー）のピクセルアートオーバーレイ */
 function OpenClosetOverlay() {
   return (
-    <div
-      className="absolute pointer-events-none"
-      style={{ left: 4, top: 56, width: 172, height: 272 }}
-    >
-      {/* クローゼット本体の中身 (x=16..164 に合わせる → relative left=12, width=148) */}
-      <div
-        className="absolute overflow-hidden"
-        style={{
-          left: 12,
-          top: 0,
-          width: 148,
-          height: 268,
-          background: "linear-gradient(180deg, #3b2620 0%, #52352c 55%, #3a241e 100%)",
-          boxShadow: "inset 0 0 0 4px #1d1630",
-        }}
-      >
-        <svg width="148" height="268" viewBox="0 0 37 67" shapeRendering="crispEdges" className="w-full h-full">
-          {/* 上の棚板 */}
-          <rect x="1" y="13" width="35" height="2" fill="#c78a57" />
-          <rect x="1" y="15" width="35" height="1" fill="#1d1630" />
-          {/* 棚の上のたたんだ服と小物箱 */}
-          <rect x="4" y="8" width="9" height="5" fill="#f472b6" />
-          <rect x="4" y="10" width="9" height="1" fill="#fbcfe8" />
-          <rect x="15" y="9" width="8" height="4" fill="#34d399" />
-          <rect x="25" y="6" width="8" height="7" fill="#60a5fa" />
-          <rect x="25" y="8" width="8" height="1" fill="#dbeafe" />
-
-          {/* ハンガーポール */}
-          <rect x="2" y="21" width="33" height="2" fill="#cbd5e1" />
-          <rect x="2" y="23" width="33" height="1" fill="#475569" />
-
-          {/* 掛かっている服 4着 */}
-          {/* 1: ピンクパーカー */}
-          <rect x="6" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="3" y="25" width="7" height="17" fill="#ec4899" />
-          <rect x="4" y="26" width="5" height="14" fill="#f472b6" />
-          {/* 2: ミントTシャツ */}
-          <rect x="14" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="11" y="25" width="7" height="15" fill="#10b981" />
-          <rect x="12" y="26" width="5" height="12" fill="#34d399" />
-          {/* 3: ラベンダー上着 */}
-          <rect x="22" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="19" y="25" width="7" height="19" fill="#6366f1" />
-          <rect x="20" y="26" width="5" height="16" fill="#818cf8" />
-          {/* 4: クリームシャツ */}
-          <rect x="30" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="27" y="25" width="7" height="16" fill="#f59e0b" />
-          <rect x="28" y="26" width="5" height="13" fill="#fbbf24" />
-
-          {/* 下の棚と靴 */}
-          <rect x="1" y="54" width="35" height="2" fill="#c78a57" />
-          <rect x="1" y="56" width="35" height="1" fill="#1d1630" />
-          <rect x="5" y="58" width="7" height="5" fill="#f43f5e" />
-          <rect x="5" y="62" width="8" height="2" fill="#ffffff" />
-          <rect x="17" y="58" width="7" height="5" fill="#0ea5e9" />
-          <rect x="17" y="62" width="8" height="2" fill="#ffffff" />
-        </svg>
-      </div>
-
-      {/* 左に開いた扉 */}
-      <div
-        className="absolute"
-        style={{
-          left: 0,
-          top: 0,
-          width: 16,
-          height: 268,
-          background: "linear-gradient(90deg, #cf915d, #f0c393)",
-          boxShadow: "inset 0 0 0 4px #1d1630",
-        }}
-      >
-        <div className="absolute" style={{ left: 4, top: 118, width: 4, height: 14, background: "#facc15" }} />
-      </div>
-
-      {/* 右に開いた扉 */}
-      <div
-        className="absolute"
-        style={{
-          right: 0,
-          top: 0,
-          width: 16,
-          height: 268,
-          background: "linear-gradient(90deg, #f0c393, #cf915d)",
-          boxShadow: "inset 0 0 0 4px #1d1630",
-        }}
-      >
-        <div className="absolute" style={{ right: 4, top: 118, width: 4, height: 14, background: "#facc15" }} />
-      </div>
-    </div>
+    <img
+      src={ROOM_IMG.closetOpen}
+      alt=""
+      draggable={false}
+      className="pixelated absolute left-0 top-0 pointer-events-none"
+      style={{ width: ROOM_W, height: ROOM_H }}
+    />
   );
 }
 
@@ -724,16 +923,17 @@ function Jar({ x, value, fill }: { x: number; value: number; fill: { bg: string;
 function JarLabel({ center, text }: { center: number; text: string }) {
   return (
     <div
-      className="absolute text-center text-[11px] font-bold rounded-full pointer-events-none whitespace-nowrap"
+      className="absolute text-center text-[11px] font-bold rounded-full pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150"
       style={{
         left: center,
-        top: 138,
+        top: 86,
         minWidth: 44,
         padding: "0 5px",
         transform: "translateX(-50%)",
-        background: "rgba(255, 255, 255, 0.9)",
+        background: "rgba(255, 255, 255, 0.92)",
         color: INK,
         lineHeight: "16px",
+        boxShadow: "0 2px 6px rgba(36, 28, 58, 0.18)",
       }}
     >
       {text}
@@ -778,11 +978,11 @@ function Hotspot({
 function Tag({ top, maxWidth, dim, children }: { top: number; maxWidth: number; dim?: boolean; children: ReactNode }) {
   return (
     <span
-      className="absolute left-1/2 -translate-x-1/2 w-max text-center leading-tight text-[12px] font-bold px-2.5 py-0.5 rounded-[10px] opacity-90 group-hover:opacity-100"
+      className="absolute left-1/2 -translate-x-1/2 w-max text-center leading-tight text-[12px] font-bold px-2.5 py-0.5 rounded-[10px] opacity-0 group-hover:opacity-100 transition-opacity duration-150 pointer-events-none"
       style={{
         top,
         maxWidth,
-        background: dim ? "rgba(255, 255, 255, 0.7)" : "rgba(255, 255, 255, 0.92)",
+        background: dim ? "rgba(255, 255, 255, 0.78)" : "rgba(255, 255, 255, 0.94)",
         color: dim ? INK_SUB : INK,
         boxShadow: "0 2px 8px rgba(36, 28, 58, 0.2)",
       }}
@@ -863,7 +1063,7 @@ function Closet({
               className="shrink-0 flex items-center justify-center"
               style={{ width: 96, height: 96, borderRadius: 16, background: "rgba(255, 255, 255, 0.7)" }}
             >
-              <PetSprite lookId={look} frame={bob} worn={status.worn} alt="" className="w-24 h-24" />
+              <PetSprite lookId={look} frame={bob} worn={status.worn} customSkins={status.custom_skins} alt="" className="w-24 h-24" />
             </div>
             <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(4, 50px)" }}>
               {status.items.map((it) => (

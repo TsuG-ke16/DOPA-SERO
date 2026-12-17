@@ -48,8 +48,17 @@ export function kidUrl(look: string | undefined | null): string {
   return `/art/kid/${asLook(look)}.png`;
 }
 
+const SKIN_BASE = "http://127.0.0.1:18429/skins";
+
+export function customSkinUrl(file: string): string {
+  return `${SKIN_BASE}/${encodeURIComponent(file)}`;
+}
+
 /** きせかえの絵。こどもと同じ 128x128 で、着る位置に描いてあるので、そのまま重ねればよい */
 export function itemUrl(id: string): string {
+  if (id.startsWith("custom:")) {
+    return customSkinUrl(`${id.slice(7)}.png`);
+  }
   return `/art/items/${id}.png`;
 }
 
@@ -58,6 +67,10 @@ export const ROOM_IMG = {
   room: "/art/room/room.png",
   /** ドアが開いた絵（部屋に重ねる。おでかけ中） */
   doorOpen: "/art/room/door_open.png",
+  /** クローゼットが開いた絵（部屋に重ねる。きがえ中） */
+  closetOpen: "/art/room/closet_open.png",
+  /** カーテンを閉めた絵（部屋に重ねる） */
+  curtainClosed: "/art/room/curtain_closed.png",
   /** タスクバーの小さい部屋（256x44） */
   peek: "/art/room/peek.png",
   peekDoor: "/art/room/peek_door.png",

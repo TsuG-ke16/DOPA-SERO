@@ -7,8 +7,8 @@
 
 use std::path::Path;
 
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::core::{w, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -16,7 +16,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    FindWindowW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 #[derive(Debug, Clone)]
@@ -122,5 +125,69 @@ pub fn get_active_window_info() -> WindowInfo {
             window_title: get_window_title(hwnd),
             idle_seconds,
         }
+    }
+}
+
+/// Windows タスクバー（Shell_TrayWnd）の物理座標 (left, top, right, bottom) を返す
+pub fn get_taskbar_rect() -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), None) else {
+            return None;
+        };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_ok() && r.right > r.left && r.bottom > r.top {
+            Some((r.left, r.top, r.right, r.bottom))
+        } else {
+            None
+        }
+    }
+}
+
+/// タスクバー常駐ミニバーに WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW を付与する
+pub fn apply_taskbar_overlay_style(hwnd_raw: isize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        if hwnd.0.is_null() {
+            return;
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let desired = ex
+            | (WS_EX_TOPMOST.0 as i32)
+            | (WS_EX_NOACTIVATE.0 as i32)
+            | (WS_EX_TOOLWINDOW.0 as i32);
+        if desired != ex {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Windows 11 のタスクバー（Shell_TrayWnd）より前面に維持する軽量リフレッシュ
+pub fn raise_above_taskbar(hwnd_raw: isize) {
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        if hwnd.0.is_null() {
+            return;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
     }
 }

@@ -152,6 +152,12 @@ pub fn classify_window(info: &WindowInfo) -> Classification {
 }
 
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DailyStats {
+    pub sero_sec: f64,
+    pub dopa_sec: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PetState {
@@ -198,6 +204,12 @@ pub struct PetState {
     pub talk_level: String,
     /// タスクバーの上に小さい部屋（ミニバー）を出すか
     pub show_taskbar: bool,
+    /// カスタムスキン（skins/ フォルダの透過PNG）を有効にするか
+    pub custom_skins_enabled: bool,
+    /// 日別のセロ/ドパ秒数（キー: "YYYY-MM-DD"、直近14日分を保持）
+    pub daily_history: HashMap<String, DailyStats>,
+    /// ユーザーが「きろく」画面で上書きしたアプリ分類（アプリ表示名 -> "sero" | "neutral" | "dopa"）
+    pub app_overrides: HashMap<String, String>,
 }
 
 impl Default for PetState {
@@ -229,6 +241,9 @@ impl Default for PetState {
             pet_name: String::new(),
             talk_level: "normal".into(),
             show_taskbar: true,
+            custom_skins_enabled: true,
+            daily_history: HashMap::new(),
+            app_overrides: HashMap::new(),
         }
     }
 }
@@ -402,10 +417,12 @@ impl PetState {
             "sero" => {
                 self.sero_points += dt;
                 self.today_sero_sec += dt;
+                self.record_daily("sero", dt);
             }
             "dopa" => {
                 self.dopa_points += dt;
                 self.today_dopa_sec += dt;
+                self.record_daily("dopa", dt);
             }
             "neutral" => {
                 self.today_neutral_sec += dt;
@@ -449,6 +466,113 @@ impl PetState {
         items.sort_by(|a, b| b.1.cmp(&a.1));
         items.truncate(limit);
         items
+    }
+
+    /// JST (+09:00) 基準で今日から `offset_days` 日ずらした日付キー ("YYYY-MM-DD") と曜日ラベルを返す
+    pub fn local_day_key(offset_days: i64) -> (String, &'static str) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let jst_days = (secs + 9 * 3600).div_euclid(86400) + offset_days;
+        // Howard Hinnant civil_from_days
+        let z = jst_days + 719468;
+        let era = if z >= 0 { z } else { z - 146096 } / 146097;
+        let doe = (z - era * 146097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = if m <= 2 { y + 1 } else { y };
+        // 1970-01-01 は木曜日 (index 3 in 月=0..日=6)
+        const WEEKDAYS: [&str; 7] = ["月", "火", "水", "木", "金", "土", "日"];
+        let wd = WEEKDAYS[(jst_days + 3).rem_euclid(7) as usize];
+        (format!("{year:04}-{m:02}-{d:02}"), wd)
+    }
+
+    pub fn record_daily(&mut self, activity: &str, dt: f64) {
+        let (key, _) = Self::local_day_key(0);
+        let entry = self.daily_history.entry(key).or_default();
+        if activity == "sero" {
+            entry.sero_sec += dt;
+        } else if activity == "dopa" {
+            entry.dopa_sec += dt;
+        }
+        if self.daily_history.len() > 21 {
+            let mut keys: Vec<String> = self.daily_history.keys().cloned().collect();
+            keys.sort();
+            for old in keys.into_iter().take(self.daily_history.len().saturating_sub(14)) {
+                self.daily_history.remove(&old);
+            }
+        }
+    }
+
+    /// ユーザーのアプリ分類上書きを適用する
+    pub fn apply_app_override(&self, res: &mut Classification) {
+        if res.process_name.is_empty() || res.reason == REASON_OWN_WINDOW {
+            return;
+        }
+        let label = Self::extract_safe_app_label(&res.process_name, &res.reason);
+        if let Some(cat) = self.app_overrides.get(&label) {
+            if matches!(cat.as_str(), "sero" | "neutral" | "dopa") {
+                res.activity = cat.clone();
+            }
+        }
+    }
+
+    /// 直近7日間（古い順 → 今日）の日別セロ/ドパ秒数を返す
+    pub fn get_week_report(&self) -> Vec<serde_json::Value> {
+        (-6..=0)
+            .map(|offset| {
+                let (date, label) = Self::local_day_key(offset);
+                let st = self.daily_history.get(&date);
+                let (sero_sec, dopa_sec) = if let Some(s) = st {
+                    (s.sero_sec as u64, s.dopa_sec as u64)
+                } else if offset == 0 {
+                    (self.today_sero_sec as u64, self.today_dopa_sec as u64)
+                } else {
+                    (0, 0)
+                };
+                serde_json::json!({
+                    "date": date,
+                    "label": label,
+                    "sero_sec": sero_sec,
+                    "dopa_sec": dopa_sec,
+                })
+            })
+            .collect()
+    }
+
+    /// よく使うアプリ一覧（現在の分類つき。タップで分類を変更可能）
+    pub fn get_app_report(&self, limit: usize) -> Vec<serde_json::Value> {
+        self.get_top_apps(limit)
+            .into_iter()
+            .map(|(name, sec)| {
+                let category = if let Some(ov) = self.app_overrides.get(&name) {
+                    ov.clone()
+                } else {
+                    let lower = name.to_ascii_lowercase();
+                    if DOPA_KEYWORDS.iter().any(|k| lower.contains(k))
+                        || DOPA_PROCESSES.iter().any(|p| p.trim_end_matches(".exe") == lower)
+                    {
+                        "dopa".to_string()
+                    } else if SERO_KEYWORDS.iter().any(|k| lower.contains(k))
+                        || SERO_PROCESSES.iter().any(|p| p.trim_end_matches(".exe") == lower)
+                    {
+                        "sero".to_string()
+                    } else {
+                        "neutral".to_string()
+                    }
+                };
+                serde_json::json!({
+                    "name": name,
+                    "sec": sec,
+                    "category": category,
+                })
+            })
+            .collect()
     }
 
     /// 最初からやり直す（ポイント・ドパの数値・図鑑・きせかえ・探検を全部消す。飼っていることと設定は残す）

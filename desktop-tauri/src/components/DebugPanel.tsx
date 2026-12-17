@@ -5,16 +5,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { Brain, Egg, FastForward, Flame, Globe, Leaf, Meh, Monitor, PawPrint, RefreshCw, RotateCcw, SkipForward, EyeOff, Wrench, X, Zap } from "lucide-react";
 import { fetchStatus, sendAction } from "../api";
 import type { PetStatus } from "../types";
+import { TIME_PHASES, type TimeOverride } from "../room/timeOfDay";
 import { MISCHIEF_KINDS } from "./mischiefKinds";
 
 export function DebugPanel({
   status,
   onStatus,
   onHide,
+  timeOverride = "auto",
+  onTimeOverride,
 }: {
   status: PetStatus;
   onStatus: (s: PetStatus) => void;
   onHide: () => void;
+  timeOverride?: TimeOverride;
+  onTimeOverride?: (t: TimeOverride) => void;
 }) {
   // ドパる・セロるボタンの結果（うまくいかなかったときに見えるように）
   const [debugNote, setDebugNote] = useState<string | null>(null);
@@ -87,10 +92,32 @@ export function DebugPanel({
           <button
             onClick={() => runAction("debug_finish_trip")}
             disabled={!status.explore}
-            className="w-full mb-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-white/10 cursor-pointer inline-flex items-center justify-center gap-1"
+            className="w-full mb-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-white/10 cursor-pointer inline-flex items-center justify-center gap-1"
           >
             <FastForward className="w-3.5 h-3.5" /> 探検からすぐ帰ってこさせる
           </button>
+
+          {onTimeOverride && (
+            <div className="mb-2.5">
+              <div className="text-[11px] text-slate-400 mb-1">時間帯プレビュー（部屋の光・睡眠）:</div>
+              <div className="grid grid-cols-6 gap-1">
+                {TIME_PHASES.map((tp) => (
+                  <button
+                    key={tp.id}
+                    type="button"
+                    onClick={() => onTimeOverride(tp.id)}
+                    className={`py-1 px-1 rounded-md text-[10px] font-bold cursor-pointer transition ${
+                      timeOverride === tp.id
+                        ? "bg-indigo-500 text-white"
+                        : "bg-slate-800 hover:bg-slate-700 text-slate-300"
+                    }`}
+                  >
+                    {tp.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="text-[11px] text-slate-400 mb-1.5 flex items-center gap-2">
             <span>ポイント加算テスト:</span>

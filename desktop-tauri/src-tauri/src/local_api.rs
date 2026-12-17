@@ -96,6 +96,26 @@ async fn write_response(
     }
 }
 
+async fn write_binary_response(
+    stream: &mut TcpStream,
+    content_type: &str,
+    origin: Option<&str>,
+    bytes: &[u8],
+) {
+    let cors = match origin {
+        Some(o) if is_allowed_origin(Some(o)) => {
+            format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n")
+        }
+        _ => String::new(),
+    };
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n{cors}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    let _ = stream.write_all(header.as_bytes()).await;
+    let _ = stream.write_all(bytes).await;
+}
+
 async fn handle_client(mut stream: TcpStream, runtime: Arc<AppRuntime>) {
     let mut buf = vec![0u8; MAX_REQUEST_BYTES];
     let Ok(n) = stream.read(&mut buf).await else {
@@ -152,6 +172,18 @@ async fn handle_client(mut stream: TcpStream, runtime: Arc<AppRuntime>) {
         let payload = runtime.get_status_json();
         write_response(&mut stream, 200, "OK", origin, Some(payload.to_string())).await;
         return;
+    }
+
+    if method == "GET" {
+        if let Some(filename) = path.strip_prefix("/skins/") {
+            let dir = runtime.current_settings_dir();
+            if let Some(bytes) = crate::skins::read_skin_png(&dir, filename) {
+                write_binary_response(&mut stream, "image/png", origin, &bytes).await;
+                return;
+            }
+            write_response(&mut stream, 404, "Not Found", origin, Some(r#"{"error":"skin_not_found"}"#.into())).await;
+            return;
+        }
     }
 
     if method == "POST" && (path == "/event" || path == "/action") {

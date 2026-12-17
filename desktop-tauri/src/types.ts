@@ -63,6 +63,53 @@ export interface AdaptionSummary {
   model_source: AdaptionModelSource;
 }
 
+export interface FocusSession {
+  active: boolean;
+  paused: boolean;
+  total_sec: number;
+  remaining_sec: number;
+  reward_pt: number;
+  distracted: boolean;
+}
+
+export interface DayReport {
+  date: string;
+  label: string;
+  sero_sec: number;
+  dopa_sec: number;
+}
+
+export interface AppReportItem {
+  name: string;
+  sec: number;
+  category: "sero" | "neutral" | "dopa";
+}
+
+export interface ReportSummary {
+  today_sero_sec: number;
+  today_dopa_sec: number;
+  week: DayReport[];
+  apps: AppReportItem[];
+}
+
+export interface CustomSkinsInfo {
+  enabled: boolean;
+  dir: string;
+  looks: Partial<Record<LookId, string>>;
+  look_count: number;
+  item_count: number;
+}
+
+export interface SouvenirStory {
+  place: string;
+  text: string;
+  item_name: string;
+  side: "dopa" | "sero" | string;
+  rare: boolean;
+  source: "adaption" | "local" | string;
+  at_ts: number;
+}
+
 export interface PetStatus {
   /** いまの見た目 */
   look_id: LookId;
@@ -126,6 +173,14 @@ export interface PetStatus {
   show_taskbar: boolean;
   /** デスクトップペットが今デスクトップ上に出ているか */
   desktop_pet_shown?: boolean;
+  /** カスタムスキン情報（skins/ フォルダの透過PNG） */
+  custom_skins?: CustomSkinsInfo;
+  /** いっしょに集中（ポモドーロ＆YouTubeブロック） */
+  focus?: FocusSession;
+  /** おでかけから帰ってきたときの土産話（Adaption生成） */
+  souvenir?: SouvenirStory | null;
+  /** きろく（今日の合計・1週間グラフ・よく使うアプリ分類） */
+  report?: ReportSummary;
 }
 
 export type TalkLevel = "less" | "normal" | "more";
