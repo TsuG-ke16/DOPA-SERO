@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const ADAPTION_ENDPOINT: &str = "https://api.prod.adaptionlabs.ai/api/v1/responses";
-const PROXY_ENDPOINT: &str = "https://dopa-sero-ai-proxy.relic-box.workers.dev/v1/responses";
+const PROXY_ENDPOINT: &str = "https://dopa-sero-ai-proxy-mkk-02b6.vercel.app/v1/responses";
 pub const DEFAULT_MODEL: &str = "stack/gemma-4-26b-a4b-it-1";
 
 const SYSTEM_INSTRUCTIONS: &str = r#"あなたはWindowsタスクバーに常駐する育成キャラ「ドパガキ＆セロガキ」の頭脳です。
