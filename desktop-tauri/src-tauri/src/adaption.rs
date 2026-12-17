@@ -361,9 +361,13 @@ fn load_dotenv(path: &Path) {
 #[derive(Debug, Clone)]
 pub struct AdaptionObservation {
     pub activity: String,
-    pub form_name: String,
+    /// 今の見た目の名前（"ドパ暴走" など）
+    pub look_name: String,
+    /// 見た目が変わったときの、前の見た目の名前（変わっていなければ空）
+    pub prev_look_name: String,
     pub alignment: String,
-    pub balance: f64,
+    /// ドパの数値 0〜100（50 がまんなか）
+    pub dopa_level: u8,
     pub current_app: String,
     pub previous_app: String,
     pub top_apps: Vec<(String, u64)>,
@@ -547,7 +551,7 @@ pub async fn fetch_adaption_advice(
     let event_hint = match obs.event_context.as_str() {
         "pet_clicked" => "プレイヤーがキャラクターをクリックして頭をなでてくれました！なでられた嬉しさやツンデレ反応を、最近の趣味・ゲーム/作業と絡めて返してください。",
         "reishou" => "【冷笑モード発動】達観したジト目・ニヤリ顔で、プレイヤーの今の行動や趣味・アプリ切り替えをユーモラスに冷笑する一言を返してください。dialogueの先頭に😏を付けてください。",
-        "evolved" => "キャラクターが新しく進化した瞬間です！進化の喜びを語ってください。",
+        "look_changed" => "ドパの数値が動いて、キャラクターの見た目が変わった瞬間です。前の見た目から今の見た目に変わったことを、今の見た目の口調で一言で語ってください。",
         "app_switched" => "プレイヤーが作業・ゲームを切り替えたところです。",
         _ => "定期チェックです。",
     };
@@ -562,10 +566,11 @@ pub async fn fetch_adaption_advice(
     };
 
     let user_prompt = format!(
-        "イベント: {event_hint}\n現在の形態: {} (alignment={}, balance={:.1})\n今の活動判定: {} (連続{}秒)\n直前の切り替え: {} -> {}\nよく使うソフト/ゲーム上位: {top_summary}{recent_hint}\nこのプレイヤーのPC生活に染まったキャラとしてJSONのみ返してください。",
-        obs.form_name,
+        "イベント: {event_hint}\n現在の見た目: {}{} (alignment={}, ドパの数値={})\n今の活動判定: {} (連続{}秒)\n直前の切り替え: {} -> {}\nよく使うソフト/ゲーム上位: {top_summary}{recent_hint}\nこのプレイヤーのPC生活に染まったキャラとしてJSONのみ返してください。",
+        obs.look_name,
+        if obs.prev_look_name.is_empty() { String::new() } else { format!("（前の見た目: {}）", obs.prev_look_name) },
         obs.alignment,
-        obs.balance,
+        obs.dopa_level,
         obs.activity,
         obs.streak_sec,
         if obs.previous_app.is_empty() { "なし" } else { &obs.previous_app },

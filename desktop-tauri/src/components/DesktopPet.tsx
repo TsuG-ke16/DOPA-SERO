@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { fetchStatus, spriteUrl } from "../api";
+import { Backpack } from "lucide-react";
+import { fetchStatus } from "../api";
+import { PetSprite } from "../pet/PetSprite";
 import type { PetStatus } from "../types";
 
 /**
@@ -79,8 +81,7 @@ export function DesktopPet() {
 
   if (!status) return null;
 
-  const isEgg = status.form_id === "egg";
-  const flip = view.facing < 0 && !isEgg ? "scaleX(-1)" : "";
+  const flip = view.facing < 0 ? "scaleX(-1)" : "";
   // 画像の下に少し透明な余白があるので、少し下にずらして足を地面につける
   let pose = "translateY(9%)";
   if (view.mode === "sit") pose += " scaleY(0.92)"; // 座ると少しつぶれる
@@ -115,13 +116,23 @@ export function DesktopPet() {
     >
       {/* 深呼吸のふくらみは CSS アニメーションにまかせる。img の transform とぶつからないように外側の箱にかける */}
       <div className={`w-full h-full ${free && act === "breathe" ? "animate-pet-breathe" : ""}`}>
-        <img
-          src={spriteUrl(status.form_id, frame)}
-          alt={status.name}
-          draggable={false}
-          className="pixelated w-full h-full"
-          style={{ transform: `${pose} ${flip}`, transformOrigin: origin }}
-        />
+        {status.explore ? (
+          // 探検中は出かけているので、るすの札だけ置いておく
+          <div className="w-full h-full flex flex-col items-center justify-end pb-1 text-slate-100" title="たんけん中">
+            <Backpack className="w-7 h-7 drop-shadow-[0_0_4px_rgba(0,0,0,0.8)]" />
+            <span className="text-[9px] font-bold px-1 rounded bg-slate-900/80">たんけん中</span>
+          </div>
+        ) : (
+          <PetSprite
+            lookId={status.look_id}
+            frame={frame}
+            worn={status.worn}
+            alt={status.name}
+            small
+            className="w-full h-full"
+            style={{ transform: `${pose} ${flip}`, transformOrigin: origin }}
+          />
+        )}
       </div>
     </div>
   );

@@ -29,10 +29,6 @@ export async function sendAction(
   }
 }
 
-export function spriteUrl(formId: string, frame = 0): string {
-  return `/sprites/${formId}_${frame % 2}.png`;
-}
-
 export function formatDuration(seconds: number): string {
   const sec = Math.max(0, Math.floor(seconds));
   const h = Math.floor(sec / 3600);

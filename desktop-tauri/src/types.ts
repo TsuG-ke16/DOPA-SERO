@@ -1,9 +1,38 @@
-export interface FormSummary {
-  form_id: string;
+export type LookId = "dopa_max" | "dopa" | "neutral" | "sero" | "sero_max";
+
+/** 見た目の図鑑の1つ分（Rust の look.rs の LOOKS） */
+export interface LookSummary {
+  look_id: LookId;
   name: string;
-  stage: number;
+  title: string;
   alignment: "sero" | "dopa" | "neutral";
+  /** この見た目になるドパの数値の範囲（両はしをふくむ） */
+  min: number;
+  max: number;
   accent_color: string;
+  /** 一度でもなったことがあるか */
+  seen: boolean;
+}
+
+/** きせかえアイテム（Rust の explore.rs の ITEMS）。中身はぜんぶ作り物 */
+export interface ItemSummary {
+  id: string;
+  name: string;
+  slot: "head" | "face";
+  /** どちらの探検で見つかるか */
+  side: "dopa" | "sero";
+  /** ドパ暴走・セロ極みで出かけたときだけ見つかる */
+  rare: boolean;
+  owned: boolean;
+}
+
+/** 探検中のようす（出かけていなければ status.explore は null） */
+export interface ExploreStatus {
+  side: "dopa" | "sero";
+  remaining_sec: number;
+  total_sec: number;
+  /** レアが見つかるかもしれない探検か */
+  rare_ok: boolean;
 }
 
 export interface TopAppItem {
@@ -35,25 +64,28 @@ export interface AdaptionSummary {
 }
 
 export interface PetStatus {
-  form_id: string;
+  /** いまの見た目 */
+  look_id: LookId;
   name: string;
   title: string;
   description: string;
   alignment: "sero" | "dopa" | "neutral";
-  stage: number;
   accent_color: string;
+  /** ドパの数値 0〜100（50 がまんなか。高いほどドパ寄り） */
+  dopa_level: number;
   balance: number;
   dopa_pt: number;
   sero_pt: number;
   dopa_sec_mod: number;
   sero_sec_mod: number;
-  total_pt: number;
-  point_diff: number;
-  required_diff: number;
-  dopa_pct: number;
-  sero_pct: number;
-  evo_ratio: number;
-  evo_remaining: string;
+  looks: LookSummary[];
+  items: ItemSummary[];
+  /** いま着ているアイテムの id */
+  worn: { head: string | null; face: string | null };
+  explore: ExploreStatus | null;
+  /** 探検1回に使うポイント */
+  explore_cost: number;
+  explore_trip_sec: number;
   activity: "sero" | "dopa" | "neutral" | "idle";
   process_name: string;
   window_title: string;
@@ -66,8 +98,6 @@ export interface PetStatus {
   dialogue_seq: number;
   persona_title: string;
   hobbies: string[];
-  unlocked_forms: string[];
-  all_forms: FormSummary[];
   top_apps: TopAppItem[];
   today_sero_sec: number;
   today_dopa_sec: number;
