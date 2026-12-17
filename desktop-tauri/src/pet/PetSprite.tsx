@@ -24,9 +24,12 @@ const FACE_W = 56;
 const FACE_H = (FACE_W * 22) / 64;
 
 export function PetSprite({ lookId, frame = 0, worn, className, style, alt, small }: Props) {
+  // 呼び出し側が absolute などで置き場所を決めているときは、relative を足さない
+  // （同じ種類のクラスが2つあると、どちらが効くか分からなくなるため）
+  const positioned = /(^|\s)(absolute|fixed|sticky)(\s|$)/.test(className ?? "");
   const art = lookArt(lookId);
   return (
-    <div className={`relative ${className ?? ""}`} style={style}>
+    <div className={`${positioned ? "" : "relative "}${className ?? ""}`} style={style}>
       {art.aura === "bolt" && (
         // ドパ暴走：うしろでビリビリ光る輪
         <div

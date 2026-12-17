@@ -107,7 +107,7 @@ export function ExploreTab({ status, frame, onChanged }: { status: PetStatus; fr
               <Backpack className={`w-10 h-10 ${trip.side === "dopa" ? "text-pink-300" : "text-emerald-300"} animate-float-slow`} />
               <div className="text-sm font-extrabold text-slate-100">たんけん中…</div>
               <div className="text-[11px] text-slate-300 inline-flex items-center gap-1">
-                <Timer className="w-3 h-3" /> あと {mmss(trip.remaining_sec)} で帰ってくるよ
+                <Timer className="w-3 h-3" /> {trip.remaining_sec > 0 ? `あと ${mmss(trip.remaining_sec)} で帰ってくるよ` : "もうすぐ帰ってくるよ"}
               </div>
               <div className="w-40 h-1.5 rounded-full bg-slate-800 overflow-hidden">
                 <div

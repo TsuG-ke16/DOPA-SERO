@@ -487,6 +487,9 @@ impl AppRuntime {
             }
             "take_off" => {
                 let slot = data.get("slot").and_then(|x| x.as_str()).unwrap_or("");
+                if slot != "head" && slot != "face" {
+                    return json!({"ok": false, "error": "そのばしょには何もつけられません"});
+                }
                 let mut g = self.inner.lock().unwrap();
                 g.state.take_off(slot);
                 let p = g.save_path.clone();
@@ -675,7 +678,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
         let now_sec = runtime.now_sec();
 
         // 前のウィンドウを読む前に確かめる：まだ飼っていない（同意の前）・一時停止中なら何も観察しない
-        {
+        let paused_back: Option<Option<TripResult>> = {
             let mut g = runtime.inner.lock().unwrap();
             if !g.state.adopted {
                 continue;
@@ -685,8 +688,23 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 if g.mischief.is_active() {
                     g.mischief.abort(now_sec);
                 }
-                continue;
+                // 一時停止中でも、探検の時刻が来たら帰ってくる（「あと 0:00」のまま止まらないように）
+                let mut rng = rand::rng();
+                let back = g.state.finish_trip_if_due(unix_now(), &mut || rng.random::<f64>());
+                if back.is_some() {
+                    let p = g.save_path.clone();
+                    g.state.save(&p);
+                }
+                Some(back)
+            } else {
+                None
             }
+        };
+        if let Some(back) = paused_back {
+            if let Some(r) = back {
+                runtime.on_trip_back(r);
+            }
+            continue;
         }
 
         let info = get_active_window_info();
@@ -723,7 +741,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 g.last_app_label = new_label;
             }
 
-            look_change = g.state.apply_activity(&res.activity, dt, &res.process_name, &res.reason);
+            let changed = g.state.apply_activity(&res.activity, dt, &res.process_name, &res.reason);
             // 探検から帰る時刻なら、アイテムを拾って帰ってくる（アプリを閉じている間に時刻が来ていても、ここで帰る）
             {
                 let mut rng = rand::rng();
@@ -736,6 +754,17 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
             dialogue_ticks += 1;
             let look = g.state.get_look();
 
+            // 探検中（と帰ってきたその回）は見た目の変化を口にしない。見た目と図鑑は state の中で変わっている。
+            // 前の見た目だけは覚えておき、あとで Adaption に渡せるようにする
+            let away = g.state.trip.is_some() || trip_back.is_some();
+            look_change = if away {
+                if let Some(c) = &changed {
+                    g.prev_look_name = c.prev.name.to_string();
+                }
+                None
+            } else {
+                changed
+            };
             if look_change.is_some() || trip_back.is_some() {
                 // セリフはロックを外してから出す（下の on_look_change / on_trip_back）
                 dialogue_ticks = 0;
@@ -1044,10 +1073,10 @@ fn debug_mischief(
         g.state.gauges.drain();
         return Ok(());
     }
-    // ペットが出ていないと次の見回りで止まってしまうので、デバッグのときは出しておく
     if g.state.trip.is_some() {
         return Err("いまは探検に出かけています".into());
     }
+    // ペットが出ていないと次の見回りで止まってしまうので、デバッグのときは出しておく
     ctl.enabled.store(true, SeqCst);
     let look = g.state.get_look();
     let settings = g.state.mischief.clone();

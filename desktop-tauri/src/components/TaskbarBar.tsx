@@ -33,11 +33,13 @@ export function TaskbarBar() {
     return () => clearInterval(id);
   }, []);
 
+  // 探検中かどうか（status.explore は毎回新しいオブジェクトになるので、true/false にしてから見張る）
+  const exploring = !!status?.explore;
   useEffect(() => {
     const isDopa = status?.alignment === "dopa";
     const id = setInterval(() => {
       setFrame((f) => (f + 1) % 2);
-      if (!status || status.paused || status.explore) return;
+      if (!status || status.paused || exploring) return;
       setWalkX((prev) => {
         const speed = isDopa ? 4 : 1.5;
         let next = prev + dir * speed;
@@ -52,7 +54,7 @@ export function TaskbarBar() {
       });
     }, isDopa ? 140 : 240);
     return () => clearInterval(id);
-  }, [status?.alignment, status?.paused, status?.explore, dir]);
+  }, [status?.alignment, status?.paused, exploring, dir]);
 
   const isDopa = status?.alignment === "dopa";
   const isSero = status?.alignment === "sero";

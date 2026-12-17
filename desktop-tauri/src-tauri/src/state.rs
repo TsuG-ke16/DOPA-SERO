@@ -612,6 +612,25 @@ mod tests {
     }
 
     #[test]
+    fn 探検中に閉じても保存から読み直して帰ってこられる() {
+        let dir = std::env::temp_dir().join(format!("dopa_sero_trip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("save_data.json");
+        let mut st = PetState::default();
+        st.add_debug_points("sero", 6);
+        let ret = st.start_trip("sero", 5000).unwrap().return_at;
+        st.save(&path);
+        // アプリを閉じている間に帰る時刻が過ぎた、という想定で読み直す
+        let mut back = PetState::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back.trip.as_ref().map(|t| t.side.as_str()), Some("sero"));
+        assert_eq!(back.sero_pt(), 1, "読み直してもポイントは戻らない");
+        let r = back.finish_trip_if_due(ret + 3600, &mut fixed(0.0)).unwrap();
+        assert_eq!(r.item.side, "sero");
+        assert!(back.trip.is_none());
+    }
+
+    #[test]
     fn ポイントを使って探検しアイテムを持ち帰る() {
         let mut st = PetState::default();
         // ポイントが足りないと出かけられない
