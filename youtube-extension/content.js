@@ -204,7 +204,7 @@ async function poll() {
     if (resp && resp.connected && resp.data) {
       const d = resp.data;
       isDopa = d.alignment === "dopa";
-      isHyper = d.form_id === "final_dopa";
+      isHyper = d.look_id === "dopa_max" || d.form_id === "final_dopa";
 
       // Handle explicit debug command from desktop app
       if (d.yt_command && typeof d.yt_command.id === "number") {

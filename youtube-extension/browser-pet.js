@@ -17,12 +17,18 @@
   const WALK_SPEED = 60; // 歩く速さ（px/秒）
   const STAY_SEC = 90; // この秒数がたったら帰る
 
-  // 拡張に入っているスプライト（desktop-tauri/public/sprites と同じ絵）
-  const FORMS = new Set([
-    "egg", "baby",
-    "child_dopa", "child_neutral", "child_sero",
-    "teen_dopa", "teen_neutral", "teen_sero",
-    "final_dopa", "final_neutral", "final_sero",
+  // 拡張に入っている見た目（desktop-tauri/public/art/kid と同じ5段階）
+  const LOOKS = new Set(["dopa_max", "dopa", "neutral", "sero", "sero_max"]);
+  const BOB_LIFT = {
+    dopa_max: -5,
+    dopa: -4,
+    neutral: -2,
+    sero: -1.5,
+    sero_max: -1,
+  };
+  const ITEMS = new Set([
+    "face_band", "face_glasses", "face_heart", "face_mask", "face_star", "face_sun",
+    "hat_cap", "hat_cat", "hat_crown", "hat_knit", "hat_ribbon", "hat_sprout",
   ]);
 
   const LINES = {
@@ -37,7 +43,7 @@
   let lastCmdId = null; // 最後に見た合図の番号（最初の1回は「いまの番号」を覚えるだけ）
   let pendingAt = null; // 裏にいる間に届いた「呼んで」の時刻
   let lastHiddenPoll = 0;
-  let status = { form_id: "baby", alignment: "neutral", paused: false };
+  let status = { look_id: "neutral", alignment: "neutral", paused: false, worn: { head: null, face: null } };
   let pet = null; // 出ているキャラ。いなければ null
   let pollTimer = null;
 
@@ -71,10 +77,15 @@
     }
     if (!resp || !resp.connected || !resp.data) return;
     const d = resp.data;
+    const rawWorn = d.worn && typeof d.worn === "object" ? d.worn : {};
     status = {
-      form_id: FORMS.has(d.form_id) ? d.form_id : "baby",
+      look_id: LOOKS.has(d.look_id) ? d.look_id : "neutral",
       alignment: d.alignment === "dopa" || d.alignment === "sero" ? d.alignment : "neutral",
       paused: Boolean(d.paused),
+      worn: {
+        head: typeof rawWorn.head === "string" && ITEMS.has(rawWorn.head) ? rawWorn.head : null,
+        face: typeof rawWorn.face === "string" && ITEMS.has(rawWorn.face) ? rawWorn.face : null,
+      },
     };
 
     const cmd = d.yt_command;
@@ -129,11 +140,16 @@
         pointer-events: auto; cursor: grab; user-select: none; touch-action: none;
       }
       .pet.drag { cursor: grabbing; }
-      img {
-        width: 100%; height: 100%; display: block; pointer-events: none;
-        image-rendering: pixelated; transform-origin: 50% 100%;
-        -webkit-user-drag: none;
+      .sprite {
+        position: relative; width: 100%; height: 100%;
+        pointer-events: none; transform-origin: 50% 100%;
       }
+      .sprite img {
+        position: absolute; inset: 0; width: 100%; height: 100%;
+        display: block; pointer-events: none;
+        image-rendering: pixelated; -webkit-user-drag: none;
+      }
+      .sprite img.hidden { display: none; }
       .bubble {
         position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
         margin-bottom: 4px; padding: 4px 8px; border-radius: 10px;
@@ -146,17 +162,31 @@
     petEl.className = "pet";
     const bubbleEl = document.createElement("div");
     bubbleEl.className = "bubble";
+    const spriteEl = document.createElement("div");
+    spriteEl.className = "sprite";
     const imgEl = document.createElement("img");
     imgEl.alt = "";
     imgEl.draggable = false;
-    petEl.append(bubbleEl, imgEl);
+    const faceEl = document.createElement("img");
+    faceEl.alt = "";
+    faceEl.draggable = false;
+    faceEl.className = "hidden";
+    const headEl = document.createElement("img");
+    headEl.alt = "";
+    headEl.draggable = false;
+    headEl.className = "hidden";
+    spriteEl.append(imgEl, faceEl, headEl);
+    petEl.append(bubbleEl, spriteEl);
     root.append(style, petEl);
     document.documentElement.appendChild(host);
 
     const p = {
       host,
       el: petEl,
+      sprite: spriteEl,
       img: imgEl,
+      faceImg: faceEl,
+      headImg: headEl,
       bubble: bubbleEl,
       x: 0, y: 0, vx: 0, vy: 0,
       facing: 1,
@@ -268,7 +298,7 @@
     p.last = now;
     const floorY = window.innerHeight - SIZE; // ページの一番下に足をつける
     const maxX = window.innerWidth - SIZE;
-    const canMove = !status.paused && status.form_id !== "egg";
+    const canMove = !status.paused;
     const speed = WALK_SPEED * (status.alignment === "dopa" ? 1.8 : status.alignment === "sero" ? 0.6 : 1);
 
     if (!p.leaving && p.mode !== "drag" && (now - p.bornAt) / 1000 > STAY_SEC) {
@@ -340,15 +370,28 @@
       p.frame = (p.frame + 1) % 2;
       p.frameAt = now;
     }
-    const src = chrome.runtime.getURL(`sprites/${status.form_id}_${p.frame}.png`);
+    const src = chrome.runtime.getURL(`art/kid/${status.look_id}.png`);
     if (p.img.getAttribute("src") !== src) p.img.setAttribute("src", src);
 
-    const flip = p.facing < 0 && status.form_id !== "egg" ? " scaleX(-1)" : "";
+    const syncItem = (el, itemId) => {
+      if (!itemId) {
+        el.classList.add("hidden");
+        return;
+      }
+      const itemSrc = chrome.runtime.getURL(`art/items/${itemId}.png`);
+      if (el.getAttribute("src") !== itemSrc) el.setAttribute("src", itemSrc);
+      el.classList.remove("hidden");
+    };
+    syncItem(p.faceImg, status.worn.face);
+    syncItem(p.headImg, status.worn.head);
+
+    const flip = p.facing < 0 ? " scaleX(-1)" : "";
     let extra = "";
     if (p.mode === "fall") extra = ` rotate(${p.facing < 0 ? -8 : 8}deg)`;
     else if (p.mode === "drag") extra = ` rotate(${p.frame ? 10 : -10}deg)`;
+    const liftPct = p.frame % 2 ? ((BOB_LIFT[status.look_id] ?? -2) / 128) * 100 : 0;
     // 絵の下に少し余白があるので、そのぶん下げて地面に足をつける
-    p.img.style.transform = `translateY(9%)${flip}${extra}`;
+    p.sprite.style.transform = `translateY(${(9 + liftPct).toFixed(2)}%)${flip}${extra}`;
     p.el.style.transform = `translate(${Math.round(p.x)}px, ${Math.round(p.y)}px)`;
   }
 

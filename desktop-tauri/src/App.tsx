@@ -53,7 +53,7 @@ export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [closetOpen, setClosetOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
-  const [kidClicks, setKidClicks] = useState(0);
+  const kidClicksRef = useRef(0);
   /** 部屋の下に少しだけ出すお知らせ（出かけられなかったときなど） */
   const [note, setNote] = useState<string | null>(null);
 
@@ -103,12 +103,10 @@ export default function App() {
 
   const handleKid = async () => {
     if (!debugOpen) {
-      const next = kidClicks + 1;
-      if (next >= DEBUG_CLICKS) {
-        setKidClicks(0);
+      kidClicksRef.current += 1;
+      if (kidClicksRef.current >= DEBUG_CLICKS) {
+        kidClicksRef.current = 0;
         setDebugOpen(true);
-      } else {
-        setKidClicks(next);
       }
     }
     await sendAction("pet");

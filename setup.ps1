@@ -46,15 +46,12 @@ if (-not (Test-Path ".\.env") -and (Test-Path ".\.env.example")) {
 }
 
 # 3. Build React frontend & Rust Tauri binary
-Write-Host "[1/2] フロントエンド (React + Tailwind) をインストール＆ビルド中..." -ForegroundColor Cyan
+Write-Host "[1/2] フロントエンド依存パッケージをインストール中..." -ForegroundColor Cyan
 Push-Location ".\desktop-tauri"
 npm install
-npm run build
 
-Write-Host "[2/2] Tauri デスクトップアプリ (Rust) をビルド中（初回は2〜3分かかります）..." -ForegroundColor Cyan
-Push-Location ".\src-tauri"
-cargo build --release
-Pop-Location
+Write-Host "[2/2] Tauri デスクトップアプリ (React + Rust) をビルド中（初回は2〜3分かかります）..." -ForegroundColor Cyan
+npx tauri build --no-bundle
 Pop-Location
 
 # 4. Semi-automatic Chrome / Edge extension onboarding
