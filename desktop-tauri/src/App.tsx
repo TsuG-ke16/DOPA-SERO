@@ -442,7 +442,7 @@ function Room({
               className="text-[9px] font-bold mt-0.5 leading-none"
               style={{ color: status.focus.paused ? "#fde68a" : "#a7f3d0", fontFamily: FONT_UI }}
             >
-              {status.focus.paused ? "いちじ停止" : "集中中"}
+              {status.focus.paused ? "ひとやすみ" : "もくもく中"}
             </span>
           </>
         )}
@@ -518,7 +518,7 @@ function Room({
       {/* パソコンの画面（クリックでいっしょに集中） */}
       <Hotspot left={500} top={156} width={108} height={84} title="いっしょに集中" onClick={onFocus}>
         <Tag top={24} maxWidth={112}>
-          {status.focus?.active ? "集中中" : "いっしょに集中"}
+          {status.focus?.active ? "もくもく中" : "いっしょに集中"}
         </Tag>
       </Hotspot>
 

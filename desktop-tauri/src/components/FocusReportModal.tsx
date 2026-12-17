@@ -93,9 +93,15 @@ export function FocusReportModal({
       <GlassBox
         g={PLAIN_GLASS}
         radius={22}
-        style={{ width: 420, maxHeight: 382, padding: 16, color: INK, overflowY: "auto" }}
+        style={{ width: 420, maxHeight: 382, padding: 16, color: INK, overflow: "hidden" }}
       >
-        <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-modal="true"
+          className="no-scrollbar overflow-y-auto"
+          style={{ maxHeight: 350 }}
+        >
           {/* Header + Mode Switch */}
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-1.5 bg-slate-200/70 p-1 rounded-full">
@@ -140,7 +146,7 @@ export function FocusReportModal({
                   ? focus.distracted
                     ? "ドパ系アプリを検知中…しょんぼりしてるよ"
                     : "セロガキがとなりで見守り中（YouTubeブロックON）"
-                  : "集中中は Chrome拡張が YouTube をブロックして見守ります"}
+                  : "タイマー中は Chrome拡張が YouTube をブロックして見守ります"}
               </div>
 
               {/* 円形タイマー */}
@@ -298,7 +304,7 @@ export function FocusReportModal({
                 {report.apps.length === 0 ? (
                   <div className="text-[11px] text-slate-400 py-2 text-center">まだ記録がありません</div>
                 ) : (
-                  <div className="flex flex-col gap-1.5 max-h-[116px] overflow-y-auto pr-1">
+                  <div className="no-scrollbar flex flex-col gap-1.5 max-h-[120px] overflow-y-auto">
                     {report.apps.map((app) => {
                       const st = CAT_STYLE[app.category] ?? CAT_STYLE.neutral;
                       return (

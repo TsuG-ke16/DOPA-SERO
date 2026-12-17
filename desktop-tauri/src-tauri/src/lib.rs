@@ -902,7 +902,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 if is_dopa_now && !g.focus.distracted {
                     say(
                         &mut g,
-                        "集中中だよ〜！ドパ系アプリ開いちゃった…（しょんぼり）".into(),
+                        "もくもくタイムだよ〜！ドパ系アプリ開いちゃった…（しょんぼり）".into(),
                         "#EC4899".into(),
                     );
                 }
