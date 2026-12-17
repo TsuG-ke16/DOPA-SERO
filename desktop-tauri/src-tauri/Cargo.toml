@@ -1,6 +1,6 @@
 [package]
 name = "dopa-sero-tauri"
-version = "1.1.0"
+version = "1.2.0"
 description = "DOPA vs SERO Taskbar Pet (Pure Rust + Tauri v2 + React)"
 authors = ["DOPA-SERO"]
 edition = "2021"
