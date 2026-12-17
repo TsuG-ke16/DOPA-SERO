@@ -79,11 +79,11 @@ const MAX_FALL_SPEED: f64 = 1800.0;
 const MAX_JUMP_HEIGHT: f64 = 1400.0; // これより高いウィンドウには跳ばない
 const MAX_JUMP_REACH: f64 = 1600.0; // 横にこれより遠いウィンドウには跳ばない
 /// 床にいるとき、次の動きを決めるたびに跳び乗りを試す確率
-const JUMP_CHANCE_FLOOR: f64 = 0.50;
+const JUMP_CHANCE_FLOOR: f64 = 0.25;
 /// ウィンドウの上にいるとき、ほかのウィンドウへマリオ風に跳び移る確率
-const JUMP_CHANCE_WINDOW: f64 = 0.55;
+const JUMP_CHANCE_WINDOW: f64 = 0.15;
 /// 床にこの秒数いたら、乗れるウィンドウがあれば必ず跳ぶ
-const FLOOR_BORED_SEC: f64 = 5.0;
+const FLOOR_BORED_SEC: f64 = 10.0;
 const JUMP_CLEARANCE: f64 = 64.0; // 着地するふちと出発点の高いほうより、これだけ高く放物線の頂点をとる
 /// 乗っているウィンドウがこれより速く動いたら、しがみつけずに振り落とされる（論理px/秒）
 const SHAKE_OFF_SPEED: f64 = 1500.0;
@@ -642,7 +642,7 @@ impl Pet {
                     let rise = self.feet() - w_top;
                     if rise > 0.0
                         && rise <= MAX_JUMP_HEIGHT * t.scale
-                        && self.rng.chance(0.55)
+                        && self.rng.chance(0.20)
                         && self.landing_x(world, i).is_some()
                     {
                         if let Some(tx) = self.landing_x(world, i) {
@@ -678,8 +678,8 @@ impl Pet {
                 let off_left = cx < w.rect.left as f64;
                 let off_right = cx >= w.rect.right as f64;
                 if off_left || off_right {
-                    // マリオ風に、ウィンドウの端から隣のウィンドウへ飛び移れるならジャンプ！
-                    if self.rng.chance(0.75) && self.try_jump(world, t) {
+                    // マリオ風に、ウィンドウの端から隣のウィンドウへ飛び移れるならたまにジャンプ
+                    if self.rng.chance(0.20) && self.try_jump(world, t) {
                         return;
                     }
                     if self.rng.chance(0.55) {
