@@ -52,6 +52,22 @@
         "focus": false,
         "focusable": false,
         "visible": false
+      },
+      {
+        "label": "bubble",
+        "title": "ドパガキ＆セロガキ 吹き出し",
+        "url": "index.html?view=bubble",
+        "width": 240,
+        "height": 170,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false,
+        "visible": false
       }
     ],
     "security": {

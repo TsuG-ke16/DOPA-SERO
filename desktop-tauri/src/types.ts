@@ -81,6 +81,74 @@ export interface PetStatus {
   adaption_key_source: AdaptionKeySource;
   /** 末尾4文字だけのマスク表示（例: ••••abcd）。キー本体は来ない */
   adaption_key_hint: string;
-  pending_frenemy: { id: number; type: string; text: string } | null;
+  /** 初回の「本当にこの子を飼いますか？」に「はい」と答えたか。false の間は観察もしない */
+  adopted: boolean;
+  /** ドパる・セロるの設定とゲージ */
+  mischief: MischiefStatus;
+  /** いまデスクトップに出している吹き出し（無ければ null） */
+  bubble: Bubble | null;
   update_info?: UpdateInfo;
+}
+
+/** ドパる・セロるの種類 id（Rust の mischief.rs と同じ文字列） */
+export type MischiefKind =
+  | "bounce"
+  | "edge_flail"
+  | "game_invite"
+  | "browser_dive"
+  | "lie_down"
+  | "slow_talk"
+  | "breathing";
+
+/** どのくらいの頻度でちょっかいを出すか（おとなしい / ふつう / やんちゃ） */
+export type MischiefFrequency = "calm" | "normal" | "wild";
+
+/** 設定タブで登録するゲーム。target は steam:// や .exe の場所など */
+export interface GameEntry {
+  name: string;
+  target: string;
+}
+
+/** status.mischief の中身（save_mischief_settings の戻り値も同じ形） */
+export interface MischiefStatus {
+  /** 全体のオン/オフ（= frenemy_enabled） */
+  enabled: boolean;
+  frequency: MischiefFrequency;
+  /** 種類ごとのオン/オフ。id が無いときは既定値として扱う */
+  kinds: Partial<Record<MischiefKind, boolean>>;
+  /**
+   * 登録したゲーム。status は HTTP でブラウザからも読めるので名前だけ
+   * （起動先はユーザー名入りのパスになりうるので出さない）。
+   * 起動先は Tauri コマンド get_mischief_game で読む（戻り値は GameEntry | null）
+   */
+  game: { name: string } | null;
+  /** 刺激（ドーパミン）ゲージ 0〜100。整数 */
+  shigeki: number;
+  /** 落ち着き（セロトニン）ゲージ 0〜100。整数 */
+  ochitsuki: number;
+  /** いま起きている最中のもの（無ければ null） */
+  active: {
+    kind: MischiefKind;
+    side: "doparu" | "seroru";
+    phase: "notice" | "action" | "end";
+  } | null;
+  /** ドパる・セロるした回数（= frenemy_count） */
+  count: number;
+}
+
+/** 吹き出しのボタン。id はそのまま bubble_answer の choice として送る */
+export interface BubbleButton {
+  id: "later" | "play" | "decline" | "breathe";
+  label: string;
+}
+
+/** デスクトップの吹き出し（status.bubble と "pet-bubble" イベントの中身） */
+export interface Bubble {
+  id: number;
+  text: string;
+  /** ふちの色。ドパる #EC4899 / セロる #10B981 */
+  accent: string;
+  buttons: BubbleButton[];
+  /** true なら文字をゆっくり出す（のろのろ話す slow_talk 用） */
+  slow: boolean;
 }

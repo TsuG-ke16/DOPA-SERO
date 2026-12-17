@@ -60,3 +60,40 @@
   transform-origin: center top;
   animation: grid-scroll 1.6s linear infinite;
 }
+
+/* 吹き出しが出るとき、しっぽの位置（下の真ん中）からふわっとふくらむ */
+@keyframes bubble-pop {
+  0% { opacity: 0; transform: translateY(6px) scale(0.86); }
+  70% { opacity: 1; transform: translateY(-1px) scale(1.02); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-bubble-pop {
+  transform-origin: 50% 100%;
+  animation: bubble-pop 0.28s ease-out both;
+}
+
+/* 初回画面のタマゴ。ずっと揺らすとうるさいので、ふるふるしたあと少し休む */
+@keyframes egg-wiggle {
+  0%, 52%, 100% { transform: rotate(0deg); }
+  60% { transform: rotate(-7deg); }
+  68% { transform: rotate(6deg); }
+  76% { transform: rotate(-4deg); }
+  84% { transform: rotate(2deg); }
+}
+
+.animate-egg-wiggle {
+  transform-origin: 50% 90%;
+  animation: egg-wiggle 2.4s ease-in-out infinite;
+}
+
+/* デスクトップペットの深呼吸（すー 4秒・はー 4秒 で1周） */
+@keyframes pet-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+.animate-pet-breathe {
+  transform-origin: 50% 100%;
+  animation: pet-breathe 8s ease-in-out infinite;
+}

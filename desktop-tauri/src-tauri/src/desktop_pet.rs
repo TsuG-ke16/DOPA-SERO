@@ -15,6 +15,9 @@
 //! - 見た目（どの画像を出すか・向き）は React 側（DesktopPet.tsx）が担当し、
 //!   ここからは "desktop-pet" イベントで「今の動き」と「向き」だけを送る。
 //! - 動画やゲームを全画面で見ているときは、じゃまにならないように隠れる。
+//! - ドパる・セロるの吹き出しは、別の小さなウィンドウ（ラベル "bubble"）をペットの真上に置いて出す。
+//!   中身（セリフ・ボタン）は lib.rs の MischiefEngine が持っていて、ここは200msごとに読んで
+//!   位置を合わせ、中身が変わったら "pet-bubble" イベントで React に知らせるだけ。
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +25,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
@@ -41,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-use crate::pet_sim::{Ground, Pet, Rect, Tuning, Win, World};
+use crate::pet_sim::{Act, Ground, Pet, Rect, Tuning, Win, World};
 use crate::AppRuntime;
 
 /// ペットの大きさ（論理ピクセル）。tauri.conf.json の "pet" ウィンドウと同じ値にする
@@ -54,6 +57,10 @@ const MIN_WIN_H: i32 = 60;
 /// ウィンドウ一覧を読み直す間隔（床で歩いているだけのとき）。
 /// 落下中・ドラッグ中・ウィンドウの上にいる間は毎フレーム読み直す
 const WINDOWS_REFRESH: Duration = Duration::from_millis(250);
+/// 吹き出しとドパる・セロるの動きを読み直す間隔
+const MISCHIEF_REFRESH: Duration = Duration::from_millis(200);
+/// 吹き出しの下端を、ペットの頭にこれだけ重ねる（論理ピクセル）。しっぽが頭を指すように
+const BUBBLE_OVERLAP: f64 = 10.0;
 
 
 /// React 側やミニバーから操作するためのスイッチ。Tauri の State として登録する
@@ -66,6 +73,11 @@ pub struct DesktopPetCtl {
     summon_requested: AtomicBool,
     /// 「近くのウィンドウに乗って」の合図。デバッグタブのボタンで立つ
     jump_requested: AtomicBool,
+    /// ペットが今画面に出ているか（このファイルのループが書き、監視ループが読む）。
+    /// 出ていないときはドパる・セロるをしない
+    pub shown: AtomicBool,
+    /// 全画面のアプリ（動画・ゲーム）が前に出ているか（同じく、監視ループが読む）
+    pub fullscreen: AtomicBool,
 }
 
 impl DesktopPetCtl {
@@ -75,6 +87,8 @@ impl DesktopPetCtl {
             grab_requested: AtomicBool::new(false),
             summon_requested: AtomicBool::new(false),
             jump_requested: AtomicBool::new(false),
+            shown: AtomicBool::new(false),
+            fullscreen: AtomicBool::new(false),
         })
     }
 
@@ -117,7 +131,7 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
     let mut last = Instant::now();
     let mut last_pos = (i32::MIN, i32::MIN);
     let mut last_size = 0u32;
-    let mut last_view = (String::new(), 0);
+    let mut last_view: (String, i32, Option<&'static str>) = (String::new(), 0, None);
     let mut view_sent_at = Instant::now();
     let mut tuning = Tuning::default();
     let mut tuning_at = Instant::now() - Duration::from_secs(10);
@@ -132,6 +146,19 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
     let mut fullscreen: Option<String> = None;
     let mut fullscreen_at = Instant::now() - Duration::from_secs(10);
     let mut was_enabled = true;
+    // ドパる・セロる：今の動きと吹き出し（MISCHIEF_REFRESH ごとに読み直す）
+    let mut act_name: Option<&'static str> = None;
+    let mut bubble: Option<Value> = None;
+    let mut bubble_id: Option<u64> = None;
+    let mut mischief_at = Instant::now() - Duration::from_secs(10);
+    let mut bubble_shown = false;
+    let mut bubble_pos = (i32::MIN, i32::MIN);
+    // 吹き出しウィンドウの大きさ（物理ピクセル）。React が中身に合わせて大きさを変えるので、
+    // 毎フレーム outer_size を聞かず（ウィンドウへの問い合わせは重めなので）、
+    // MISCHIEF_REFRESH ごとの読み直しのときだけ聞いて、ここに覚えておく
+    let mut bubble_size: Option<(f64, f64)> = None;
+    // 新しい吹き出しは、React が大きさを合わせる時間を少しとってから出す（一瞬ずれた位置に出ないように）
+    let mut bubble_ready = false;
 
     loop {
         thread::sleep(FRAME);
@@ -152,7 +179,19 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
                 fullscreen_at = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
             }
         }
-        if let Some(p) = pet.as_ref() {
+        let enabled = ctl.enabled.load(Ordering::SeqCst);
+        if enabled != was_enabled {
+            eprintln!("[desktop-pet] {}", if enabled { "オンにしました" } else { "オフにしました" });
+            was_enabled = enabled;
+            if enabled {
+                // オフの間は調べていないので、オンになったらすぐ調べ直す
+                fullscreen = None;
+                fullscreen_at = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+            }
+        }
+        // 前に出ているウィンドウ（クラス名）を読むのは、ペットがオンのときだけ。
+        // オフの間や、まだ飼っていない（同意の前）間は、ほかのアプリのことを読まないため
+        if let Some(p) = pet.as_ref().filter(|_| enabled) {
             if now.duration_since(fullscreen_at) >= Duration::from_millis(500) {
                 let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
                 let fs = fullscreen_app_at(cx as i32, cy as i32, my_pid);
@@ -165,17 +204,21 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
                 }
                 fullscreen = fs;
                 fullscreen_at = now;
+                ctl.fullscreen.store(fullscreen.is_some(), Ordering::SeqCst);
             }
-        }
-        let enabled = ctl.enabled.load(Ordering::SeqCst);
-        if enabled != was_enabled {
-            eprintln!("[desktop-pet] {}", if enabled { "オンにしました" } else { "オフにしました" });
-            was_enabled = enabled;
         }
         if !enabled || (fullscreen.is_some() && drag.is_none()) {
             if shown {
                 let _ = win.hide();
                 shown = false;
+                ctl.shown.store(false, Ordering::SeqCst);
+            }
+            // ペットが隠れているときは吹き出しも隠す
+            if bubble_shown {
+                if let Some(bw) = app.get_webview_window("bubble") {
+                    let _ = bw.hide();
+                }
+                bubble_shown = false;
             }
             drag = None;
             thread::sleep(Duration::from_millis(200));
@@ -202,6 +245,36 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
             tuning_at = now;
         }
         tuning.scale = scale;
+
+        // ドパる・セロるの動きと吹き出しを読む。ロックは中身をコピーする間だけ持つ
+        if now.duration_since(mischief_at) >= MISCHIEF_REFRESH {
+            let (a, b, id) = {
+                let g = runtime.inner.lock().unwrap();
+                let b = g.mischief.bubble();
+                (g.mischief.act(), b.map(|b| b.to_json()), b.map(|b| b.id))
+            };
+            act_name = a;
+            if id != bubble_id {
+                // 中身が変わったときだけ React に知らせる（無くなったときは null）
+                let _ = app.emit_to("bubble", "pet-bubble", b.clone().unwrap_or(Value::Null));
+                bubble_id = id;
+                // まだ隠れているなら、次の読み直し（200ms 後）まで出すのを待つ。
+                // その間に React が中身を受け取って、ウィンドウを中身の高さにしてくれる
+                bubble_ready = bubble_shown;
+            } else if b.is_some() {
+                bubble_ready = true;
+            }
+            // 大きさは、吹き出しが変わったときと、この 200ms ごとの読み直しのときだけ聞く
+            bubble_size = if b.is_some() {
+                app.get_webview_window("bubble")
+                    .and_then(|bw| bw.outer_size().ok())
+                    .map(|sz| (sz.width as f64, sz.height as f64))
+            } else {
+                None
+            };
+            bubble = b;
+            mischief_at = now;
+        }
 
         // はじめてオンになったときは、カーソルがある画面の上のほうから落ちてくる
         let p = pet.get_or_insert_with(|| {
@@ -276,6 +349,9 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
             }
         }
 
+        // ドパる・セロるの動き（変わったときだけ pet_sim 側で準備し直す）
+        p.set_act(pet_act(act_name), &world, &tuning);
+
         p.step(dt, &world, &tuning);
         windows_cache = world.windows;
 
@@ -304,20 +380,74 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
         if !shown {
             show_without_focus(&win);
             shown = true;
+            ctl.shown.store(true, Ordering::SeqCst);
+        }
+
+        // ── 吹き出し：ペットの真上に置く（ペットが動いたら一緒に動く）──
+        if let Some(bw) = app.get_webview_window("bubble") {
+            if bubble.is_some() && bubble_ready {
+                // outer_size は毎フレームは呼ばない（上で覚えておいた大きさを使う）
+                if let Some((bw_w, bw_h)) = bubble_size {
+                    let bpos = bubble_position(pos, p.w, bw_w, bw_h, scale);
+                    if bpos != bubble_pos || !bubble_shown {
+                        let _ = bw.set_position(PhysicalPosition::new(bpos.0, bpos.1));
+                        bubble_pos = bpos;
+                    }
+                }
+                if !bubble_shown {
+                    show_without_focus(&bw);
+                    bubble_shown = true;
+                }
+            } else if bubble.is_none() && bubble_shown {
+                let _ = bw.hide();
+                bubble_shown = false;
+            }
         }
 
         // ── 見た目が変わったとき（と、念のため2秒に1回）React に知らせる ──
-        let view = (p.mode.as_str().to_string(), p.facing);
+        let view = (p.mode.as_str().to_string(), p.facing, view_act(p, act_name));
         if view != last_view || now.duration_since(view_sent_at) >= Duration::from_secs(2) {
             let _ = app.emit_to(
                 "pet",
                 "desktop-pet",
-                json!({ "mode": view.0, "facing": view.1 }),
+                json!({ "mode": view.0, "facing": view.1, "act": view.2 }),
             );
             last_view = view;
             view_sent_at = now;
         }
     }
+}
+
+/// mischief.rs の動きの名前を、pet_sim の Act に直す
+fn pet_act(name: Option<&str>) -> Act {
+    match name {
+        Some("bounce") => Act::Bounce,
+        Some("edge_flail") => Act::EdgeFlail,
+        Some("lie_down") => Act::LieDown,
+        // のろのろ話す・深呼吸は、その場で止まる
+        Some("slow_talk") | Some("breathing") => Act::Stay,
+        _ => Act::None,
+    }
+}
+
+/// React（DesktopPet.tsx）に送る特別な見た目。"flail" | "lie" | "bounce" | "breathe" か、なし
+fn view_act(p: &Pet, name: Option<&str>) -> Option<&'static str> {
+    if name == Some("breathing") {
+        return Some("breathe"); // すー…はー…の間は、ゆっくりふくらむ
+    }
+    p.act_view()
+}
+
+/// 吹き出しウィンドウの左上の位置。ペットの真上に中央そろえで置き、下端を頭に少し重ねる。
+/// ペットがいる画面（作業領域）からはみ出さないようにおさえる
+fn bubble_position(pet_pos: (i32, i32), pet_w: f64, bw: f64, bh: f64, scale: f64) -> (i32, i32) {
+    let cx = pet_pos.0 as f64 + pet_w / 2.0;
+    let wa = work_area_at(cx as i32, pet_pos.1 + (pet_w / 2.0) as i32);
+    let x = (cx - bw / 2.0).round() as i32;
+    let y = (pet_pos.1 as f64 - bh + BUBBLE_OVERLAP * scale).round() as i32;
+    let max_x = (wa.right - bw as i32).max(wa.left);
+    let max_y = (wa.bottom - bh as i32).max(wa.top);
+    (x.clamp(wa.left, max_x), y.clamp(wa.top, max_y))
 }
 
 /// フォーカスを奪わずにペットのウィンドウを出す。

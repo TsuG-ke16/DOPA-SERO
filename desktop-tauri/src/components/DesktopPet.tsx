@@ -20,7 +20,20 @@ import type { PetStatus } from "../types";
 interface PetView {
   mode: "walk" | "idle" | "sit" | "fall" | "dragged";
   facing: number; // 1 = 右, -1 = 左
+  /**
+   * ドパる・セロる中の見た目（無ければ null / 来ない）
+   *   flail   = 画面のはしでじたばた
+   *   lie     = ウィンドウの上で寝そべる
+   *   bounce  = タイトルバーでぴょんぴょん（跳ねる動き自体は Rust 側）
+   *   breathe = いっしょに深呼吸
+   */
+  act?: "flail" | "lie" | "bounce" | "breathe" | null;
 }
+
+/** じたばたは速く手足を動かして見せたいので、画像もこの間隔で切り替える */
+const FLAIL_FRAME_MS = 90;
+/** 寝そべっているときは、ゆっくり（寝息っぽく） */
+const LIE_FRAME_MS = 1200;
 
 /** 動きごとの、パラパラ漫画（2枚の画像）を切り替える間隔（ミリ秒） */
 const FRAME_MS: Record<PetView["mode"], number> = {
@@ -52,13 +65,17 @@ export function DesktopPet() {
     };
   }, []);
 
+  const act = view.act ?? null;
+
   // 2枚の画像を交互に出してアニメーションさせる（ドパ寄りは歩きが速い）
   useEffect(() => {
     const fast = status?.alignment === "dopa" && view.mode === "walk";
-    const ms = fast ? 120 : FRAME_MS[view.mode];
+    let ms = fast ? 120 : FRAME_MS[view.mode];
+    if (act === "flail") ms = FLAIL_FRAME_MS;
+    if (act === "lie") ms = LIE_FRAME_MS;
     const id = setInterval(() => setFrame((f) => (f + 1) % 2), ms);
     return () => clearInterval(id);
-  }, [view.mode, status?.alignment]);
+  }, [view.mode, status?.alignment, act]);
 
   if (!status) return null;
 
@@ -69,6 +86,18 @@ export function DesktopPet() {
   if (view.mode === "sit") pose += " scaleY(0.92)"; // 座ると少しつぶれる
   if (view.mode === "fall") pose += ` rotate(${view.facing * 8}deg)`;
   if (view.mode === "dragged") pose += ` rotate(${frame === 0 ? -10 : 10}deg)`; // じたばた
+  // つかまれている・落ちているときは、そっちの見た目を優先する（ドパる・セロるの見た目は重ねない）
+  const free = view.mode !== "dragged" && view.mode !== "fall";
+  // 寝そべりは「まんなか」を軸に横へ倒す。下（足元）を軸にすると、ウィンドウの外へはみ出すため
+  let origin = "50% 100%";
+  if (free && act === "flail") {
+    pose += ` rotate(${frame === 0 ? -14 : 14}deg)`; // 左右に速く傾けて、じたばた
+  } else if (free && act === "lie") {
+    // 倒すと絵の横の余白が下に来るので、そのぶん下へずらして体を床（ウィンドウの上）につける
+    const dir = view.facing < 0 ? -1 : 1;
+    pose = `translateY(20%) rotate(${90 * dir}deg)`;
+    origin = "50% 50%";
+  }
 
   return (
     <div
@@ -84,13 +113,16 @@ export function DesktopPet() {
         invoke("toggle_main_window").catch(() => {});
       }}
     >
-      <img
-        src={spriteUrl(status.form_id, frame)}
-        alt={status.name}
-        draggable={false}
-        className="pixelated w-full h-full origin-bottom"
-        style={{ transform: `${pose} ${flip}` }}
-      />
+      {/* 深呼吸のふくらみは CSS アニメーションにまかせる。img の transform とぶつからないように外側の箱にかける */}
+      <div className={`w-full h-full ${free && act === "breathe" ? "animate-pet-breathe" : ""}`}>
+        <img
+          src={spriteUrl(status.form_id, frame)}
+          alt={status.name}
+          draggable={false}
+          className="pixelated w-full h-full"
+          style={{ transform: `${pose} ${flip}`, transformOrigin: origin }}
+        />
+      </div>
     </div>
   );
 }

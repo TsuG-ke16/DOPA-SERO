@@ -7,6 +7,7 @@ import {
   Brain,
   ChevronDown,
   Download,
+  Egg,
   EyeOff,
   FastForward,
   Flame,
@@ -25,18 +26,16 @@ import {
   RotateCcw,
   Save,
   Scale,
-  ShieldAlert,
   SkipForward,
   Sparkles,
   Trash2,
-  Wind,
   Wrench,
-  XCircle,
-  Youtube,
   Zap,
 } from "lucide-react";
 import { fetchStatus, formatDuration, sendAction, spriteUrl } from "./api";
 import type { AdaptionModelSource, AdaptionSummary, PetStatus } from "./types";
+import { AdoptScreen } from "./components/AdoptScreen";
+import { MISCHIEF_KINDS, MischiefSettings } from "./components/MischiefSettings";
 
 type TabId = "stage" | "stats" | "settings" | "debug";
 
@@ -47,44 +46,24 @@ export default function App() {
   const [stageClicks, setStageClicks] = useState(0);
   const [frame, setFrame] = useState(0);
   const [hearts, setHearts] = useState<number[]>([]);
-  const [breathingSec, setBreathingSec] = useState<number | null>(null);
-  const [lastFrenemyId, setLastFrenemyId] = useState<number>(0);
+  // デバッグタブのドパる・セロるボタンの結果（うまくいかなかったときに見えるように）
+  const [debugNote, setDebugNote] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
       const s = await fetchStatus();
-      if (!s) return;
-      setStatus(s);
-      if (
-        s.pending_frenemy &&
-        s.pending_frenemy.type === "breathing_break" &&
-        s.pending_frenemy.id > lastFrenemyId
-      ) {
-        setLastFrenemyId(s.pending_frenemy.id);
-        setBreathingSec(5);
-        sendAction("clear_pending_frenemy");
-      }
+      if (s) setStatus(s);
     };
     load();
     const id = setInterval(load, 1000);
     return () => clearInterval(id);
-  }, [lastFrenemyId]);
+  }, []);
 
   useEffect(() => {
     const ms = status?.alignment === "dopa" ? 240 : 420;
     const id = setInterval(() => setFrame((f) => (f + 1) % 2), ms);
     return () => clearInterval(id);
   }, [status?.alignment]);
-
-  useEffect(() => {
-    if (breathingSec === null) return;
-    if (breathingSec <= 0) {
-      setBreathingSec(null);
-      return;
-    }
-    const t = setTimeout(() => setBreathingSec((s) => (s ? s - 1 : null)), 1000);
-    return () => clearTimeout(t);
-  }, [breathingSec]);
 
   const handlePet = async () => {
     const id = Date.now();
@@ -118,6 +97,28 @@ export default function App() {
     if (s) setStatus(s);
   };
 
+  // ドパる・セロるのデバッグ用（Tauri コマンド）。Rust 側の Err はそのまま見せる
+  const runDebugMischief = async (kind: string, label: string) => {
+    try {
+      await invoke("debug_mischief", { kind });
+      setDebugNote(`${label} を送りました`);
+    } catch (e) {
+      setDebugNote(typeof e === "string" ? e : `${label} に失敗しました`);
+    }
+    await refreshStatus();
+  };
+
+  const resetAdoption = async () => {
+    try {
+      await invoke("debug_reset_adoption");
+    } catch (e) {
+      setDebugNote(typeof e === "string" ? e : "確認画面に戻せませんでした");
+    }
+    // adopted が false になると、タブの代わりに確認画面が出る
+    setTab("stage");
+    await refreshStatus();
+  };
+
   const hideWindow = () => {
     getCurrentWindow().hide().catch(() => {});
   };
@@ -139,6 +140,9 @@ export default function App() {
 
   const isDopa = status?.alignment === "dopa";
   const isSero = status?.alignment === "sero";
+  // 「本当にこの子を飼いますか？」に答える前か。
+  // === false で比べるのは、古いバックエンド（adopted が無い）で確認画面に閉じこめないため
+  const needsAdopt = status?.adopted === false;
 
   const frameGrad = isDopa
     ? "from-pink-500 via-fuchsia-500 to-cyan-400"
@@ -177,13 +181,20 @@ export default function App() {
             <span data-tauri-drag-region className="font-extrabold tracking-wide text-sm text-white">
               DOPA vs SERO
             </span>
-            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${modeBadge.cls}`}>
-              {modeBadge.text}
-            </span>
+            {!needsAdopt && (
+              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${modeBadge.cls}`}>
+                {modeBadge.text}
+              </span>
+            )}
           </div>
 
           {/* Center Tabs (Debug tab is hidden until stage is clicked 10 times) */}
-          <nav className="flex items-center gap-1 bg-slate-900/80 p-1 rounded-lg border border-white/10">
+          {/* 確認画面の間はタブを出さない（答える前にほかの画面へ行けないように） */}
+          <nav
+            className={`flex items-center gap-1 bg-slate-900/80 p-1 rounded-lg border border-white/10 ${
+              needsAdopt ? "invisible" : ""
+            }`}
+          >
             {(
               [
                 ["stage", "Stage"],
@@ -217,13 +228,16 @@ export default function App() {
             >
               <Minus className="w-4 h-4" />
             </button>
-            <button
-              onClick={hideWindow}
-              className="p-1.5 rounded-md text-slate-400 hover:text-cyan-300 hover:bg-cyan-500/20 transition cursor-pointer"
-              title="ウィンドウを隠す（タスクバー常駐は継続）"
-            >
-              <ChevronDown className="w-4 h-4" />
-            </button>
+            {/* 確認画面の間はミニバーもキャラも出ていないので、隠すと戻せなくなる。だから出さない */}
+            {!needsAdopt && (
+              <button
+                onClick={hideWindow}
+                className="p-1.5 rounded-md text-slate-400 hover:text-cyan-300 hover:bg-cyan-500/20 transition cursor-pointer"
+                title="ウィンドウを隠す（タスクバー常駐は継続）"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            )}
             <button
               onClick={quitApp}
               className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-red-500/70 transition cursor-pointer"
@@ -258,6 +272,9 @@ export default function App() {
               <Sparkles className="w-6 h-6 animate-pulse text-pink-400" />
               <span>バックエンド（127.0.0.1:18429）に接続中...</span>
             </div>
+          ) : needsAdopt ? (
+            /* === 初回の「本当にこの子を飼いますか？」 === */
+            <AdoptScreen onAdopted={refreshStatus} />
           ) : tab === "stage" ? (
             /* === STAGE TAB === */
             <div className="h-full grid grid-cols-12 gap-4">
@@ -452,7 +469,8 @@ export default function App() {
                   </div>
 
                   {/* 4 Quick Action Buttons */}
-                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                  {/* ドパる・セロるのボタンは文字が長いので、少し広くしている */}
+                  <div className="grid grid-cols-[1fr_1fr_1.8fr_1fr] gap-1.5 pt-1">
                     <button
                       onClick={handlePet}
                       className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-800/90 hover:bg-pink-500/25 border border-white/10 text-[11px] font-bold transition cursor-pointer"
@@ -469,14 +487,27 @@ export default function App() {
                     </button>
                     <button
                       onClick={() => runAction("toggle_frenemy")}
-                      className={`flex items-center justify-center gap-1 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                      title={`ドパる・セロる（いまは${status.frenemy_enabled ? "オン" : "オフ"}）`}
+                      aria-pressed={status.frenemy_enabled}
+                      className={`flex items-center justify-center gap-1.5 px-1.5 py-1.5 rounded-lg border text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
                         status.frenemy_enabled
-                          ? "bg-amber-500/20 border-amber-400/40 text-amber-300"
+                          ? "bg-gradient-to-r from-pink-500/20 to-emerald-500/20 border-pink-300/40 text-pink-100"
                           : "bg-slate-800/90 border-white/10 text-slate-400"
                       }`}
                     >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      {status.frenemy_enabled ? "ON" : "OFF"}
+                      {/* 小さなスイッチの形で、オン/オフを色だけでなく形でも分かるようにする */}
+                      <span
+                        className={`relative w-5 h-3 rounded-full shrink-0 transition-colors ${
+                          status.frenemy_enabled ? "bg-pink-400" : "bg-slate-600"
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-[2px] w-2 h-2 rounded-full bg-white transition-all ${
+                            status.frenemy_enabled ? "left-[10px]" : "left-[2px]"
+                          }`}
+                        />
+                      </span>
+                      ドパる・セロる
                     </button>
                     <button
                       onClick={() => runAction("toggle_pause")}
@@ -549,7 +580,8 @@ export default function App() {
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1 inline-flex items-center gap-1">
-                    <ShieldAlert className="w-3 h-3 text-pink-400" /> 通算フレネミー発動:{" "}
+                    <Zap className="w-3 h-3 text-pink-400" />
+                    <Leaf className="w-3 h-3 -ml-1 text-emerald-400" /> 通算ドパる・セロる:{" "}
                     <b className="text-pink-300">{status.frenemy_count}回</b>
                   </div>
                 </div>
@@ -592,7 +624,8 @@ export default function App() {
             <SettingsTab status={status} onSaved={refreshStatus} />
           ) : (
             /* === DEBUG TAB === */
-            <div className="grid grid-cols-12 gap-4 h-full">
+            /* ボタンが増えて1画面に入らないので h-full をつけず、main の中でスクロールさせる */
+            <div className="grid grid-cols-12 gap-4">
               <div className="col-span-6 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between mb-2">
@@ -740,28 +773,11 @@ export default function App() {
                     <PawPrint className="w-3.5 h-3.5 shrink-0" /> 近くのウィンドウに乗せる
                   </button>
                 </div>
+                {/* YouTube 拡張の手動テスト（ここで押したときだけ動く） */}
                 <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200 mb-1">
-                  <Flame className="w-3.5 h-3.5 text-pink-400" />
-                  フレネミーアクション即発動
+                  <Globe className="w-3.5 h-3.5 text-rose-300" />
+                  YouTube 拡張のテスト
                 </div>
-                <button
-                  onClick={() => runAction("trigger_frenemy", { frenemy_type: "close_tab", kind: "sero_meddle" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-emerald-600/75 hover:bg-emerald-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
-                >
-                  <XCircle className="w-3.5 h-3.5 shrink-0" /> ブラウザのタブを勝手に閉じる (Ctrl+W)
-                </button>
-                <button
-                  onClick={() => runAction("trigger_frenemy", { frenemy_type: "breathing_break", kind: "sero_meddle" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-teal-600/75 hover:bg-teal-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
-                >
-                  <Wind className="w-3.5 h-3.5 shrink-0" /> 5秒間の強制深呼吸タイムを発動
-                </button>
-                <button
-                  onClick={() => runAction("trigger_frenemy", { frenemy_type: "open_google", kind: "sero_meddle" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-emerald-700/80 hover:bg-emerald-600 text-xs font-bold cursor-pointer flex items-center gap-1.5"
-                >
-                  <Globe className="w-3.5 h-3.5 shrink-0" /> 勝手に Google / ストレッチ検索を開く
-                </button>
                 <button
                   onClick={() => runAction("yt_command", { command: "sero_calm" })}
                   className="text-left px-3 py-1.5 rounded-lg bg-cyan-700/80 hover:bg-cyan-600 text-xs font-bold cursor-pointer flex items-center gap-1.5"
@@ -769,47 +785,83 @@ export default function App() {
                   <EyeOff className="w-3.5 h-3.5 shrink-0" /> YouTubeを 0.75倍速＆モノクロ化 (拡張)
                 </button>
                 <button
-                  onClick={() => runAction("trigger_frenemy", { frenemy_type: "open_youtube", kind: "dopa_tempt" })}
-                  className="text-left px-3 py-1.5 rounded-lg bg-pink-600/80 hover:bg-pink-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
-                >
-                  <Youtube className="w-3.5 h-3.5 shrink-0" /> 勝手に YouTube を開く (ドパ誘惑)
-                </button>
-                <button
                   onClick={() => runAction("yt_command", { command: "speed_2x" })}
                   className="text-left px-3 py-1.5 rounded-lg bg-orange-600/80 hover:bg-orange-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  <FastForward className="w-3.5 h-3.5 shrink-0" /> YouTube動画を勝手に 2倍速 (拡張)
+                  <FastForward className="w-3.5 h-3.5 shrink-0" /> YouTube動画を 2倍速 (拡張)
                 </button>
                 <button
                   onClick={() => runAction("yt_command", { command: "scroll_shorts" })}
                   className="text-left px-3 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-xs font-bold cursor-pointer flex items-center gap-1.5"
                 >
-                  <SkipForward className="w-3.5 h-3.5 shrink-0" /> Shortsスクロール / おすすめ勝手に再生 (拡張)
+                  <SkipForward className="w-3.5 h-3.5 shrink-0" /> Shortsスクロール / おすすめ再生 (拡張)
                 </button>
               </div>
+
+              {/* ドパる・セロるのテスト。条件・確率・待ち時間を無視して今すぐ始める（Tauri コマンド） */}
+              {status.mischief && (
+                <div className="col-span-12 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                      <Flame className="w-3.5 h-3.5 text-pink-400" />
+                      ドパる・セロる 即発動
+                    </div>
+                    <div className="flex items-center gap-3 text-[11px] font-bold">
+                      <span className="text-pink-300 inline-flex items-center gap-1">
+                        <Zap className="w-3 h-3" /> 刺激 {status.mischief.shigeki}
+                      </span>
+                      <span className="text-emerald-300 inline-flex items-center gap-1">
+                        <Leaf className="w-3 h-3" /> 落ち着き {status.mischief.ochitsuki}
+                      </span>
+                      <span className="text-slate-400 font-semibold">
+                        {status.mischief.active
+                          ? `実行中: ${status.mischief.active.kind}（${status.mischief.active.phase}）`
+                          : "実行中: なし"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {MISCHIEF_KINDS.map((k) => {
+                      const Icon = k.icon;
+                      return (
+                        <button
+                          key={k.id}
+                          onClick={() => runDebugMischief(k.id, k.label)}
+                          title={k.desc}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1.5 ${
+                            k.side === "doparu"
+                              ? "bg-pink-600/75 hover:bg-pink-500"
+                              : "bg-emerald-600/75 hover:bg-emerald-500"
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">今すぐ: {k.label}</span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      onClick={() => runDebugMischief("drain", "ゲージを空にする")}
+                      title="刺激と落ち着きのゲージを両方 0 にします"
+                      className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-amber-500/30 border border-white/10 text-[11px] font-bold text-amber-200 cursor-pointer"
+                    >
+                      ゲージを空にする
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      onClick={resetAdoption}
+                      title="adopted を false に戻して、初回の「本当にこの子を飼いますか？」を出します"
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-500/30 border border-white/10 text-[11px] font-bold text-sky-200 cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <Egg className="w-3.5 h-3.5" /> 確認画面をもう一度出す
+                    </button>
+                    {debugNote && <span className="text-[11px] text-slate-400 truncate">{debugNote}</span>}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </main>
-
-        {/* Breathing Break Modal */}
-        {breathingSec !== null && (
-          <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
-            <Wind className="w-10 h-10 text-emerald-400 animate-pulse mb-3" />
-            <div className="text-emerald-300 text-xs font-bold mb-1">セロガキのおせっかい深呼吸タイム</div>
-            <div className="text-xl font-extrabold text-white mb-2">
-              {breathingSec >= 3
-                ? `ゆっくり息を吸って…… (${breathingSec}秒)`
-                : `ふぅ〜っと吐き出して…… (${breathingSec}秒)`}
-            </div>
-            <p className="text-xs text-slate-400 mb-4">肩の力を抜いて、少し画面から目を離そうね</p>
-            <button
-              onClick={() => setBreathingSec(null)}
-              className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
-            >
-              スキップして閉じる
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );
@@ -893,109 +945,115 @@ function SettingsTab({ status, onSaved }: { status: PetStatus; onSaved: () => Pr
         : "未設定（ローカルモードで動きます）";
 
   return (
-    <div className="grid grid-cols-12 gap-4 h-full">
-      <div className="col-span-7 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-3">
-        <div>
-          <div className="text-xs font-bold text-slate-200 mb-1.5 inline-flex items-center gap-1.5">
-            <KeyRound className="w-3.5 h-3.5 text-indigo-400" /> Adaption API
+    // Adaption の設定の下に、ドパる・セロるの設定を並べる（入りきらないぶんは main の中でスクロール）
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-12 gap-4">
+        <div className="col-span-7 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-3">
+          <div>
+            <div className="text-xs font-bold text-slate-200 mb-1.5 inline-flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-indigo-400" /> Adaption API
+            </div>
+            <div
+              className={`text-[11px] font-semibold ${
+                source === "none" ? "text-slate-400" : "text-emerald-300"
+              }`}
+            >
+              {statusLine}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              使用中のモデル: <span className="text-slate-200">{status.adaption_model}</span>{" "}
+              <span className="text-slate-500">({MODEL_SOURCE_LABEL[status.adaption_model_source]})</span>
+            </div>
           </div>
-          <div
-            className={`text-[11px] font-semibold ${
-              source === "none" ? "text-slate-400" : "text-emerald-300"
-            }`}
-          >
-            {statusLine}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            使用中のモデル: <span className="text-slate-200">{status.adaption_model}</span>{" "}
-            <span className="text-slate-500">({MODEL_SOURCE_LABEL[status.adaption_model_source]})</span>
-          </div>
-        </div>
 
-        <label className="flex flex-col gap-1">
-          <span className="text-[11px] font-bold text-slate-300">APIキー</span>
-          <input
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder={hasSavedKey ? "保存済み（変えるときだけ入力）" : "APIキーを貼り付け"}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-indigo-400/60"
-          />
-        </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold text-slate-300">APIキー</span>
+            <input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={hasSavedKey ? "保存済み（変えるときだけ入力）" : "APIキーを貼り付け"}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-indigo-400/60"
+            />
+          </label>
 
-        {/* ボタンを含むので label ではなく div にしている */}
-        <div className="flex flex-col gap-1">
-          <span className="text-[11px] font-bold text-slate-300 flex items-center justify-between">
-            <span>モデル名（任意）</span>
-            {hasSavedModel && (
+          {/* ボタンを含むので label ではなく div にしている */}
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] font-bold text-slate-300 flex items-center justify-between">
+              <span>モデル名（任意）</span>
+              {hasSavedModel && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() =>
+                    submit(null, "", false, (s) =>
+                      // 消したあとは .env のモデル、それも無ければ既定のモデルになる
+                      `設定したモデルを消しました（いまは ${s.model_source === "env" ? ".env の" : "既定の"} ${s.model} を使用）`,
+                    )
+                  }
+                  className="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-400 hover:text-slate-200 cursor-pointer disabled:cursor-default"
+                >
+                  設定したモデルを消す
+                </button>
+              )}
+            </span>
+            <input
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder={status.adaption_model}
+              aria-label="モデル名"
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-indigo-400/60"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!canSave}
+              onClick={handleSave}
+              className="flex items-center justify-center gap-1 px-4 py-1.5 rounded-lg bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600/85 text-xs font-bold cursor-pointer disabled:cursor-default"
+            >
+              <Save className="w-3.5 h-3.5" /> {saving ? "保存中..." : "保存"}
+            </button>
+            {hasSavedKey && (
               <button
                 type="button"
                 disabled={saving}
-                onClick={() =>
-                  submit(null, "", false, (s) =>
-                    // 消したあとは .env のモデル、それも無ければ既定のモデルになる
-                    `設定したモデルを消しました（いまは ${s.model_source === "env" ? ".env の" : "既定の"} ${s.model} を使用）`,
-                  )
-                }
-                className="text-[10px] px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-400 hover:text-slate-200 cursor-pointer disabled:cursor-default"
+                onClick={() => submit(null, null, true, "保存したキーを消しました")}
+                className="flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-red-500/30 border border-white/10 disabled:opacity-40 text-[11px] text-slate-300 cursor-pointer disabled:cursor-default"
               >
-                設定したモデルを消す
+                <Trash2 className="w-3 h-3" /> 保存したキーを消す
               </button>
             )}
-          </span>
-          <input
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder={status.adaption_model}
-            aria-label="モデル名"
-            className="px-2.5 py-1.5 rounded-lg bg-slate-900/80 border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-indigo-400/60"
-          />
+          </div>
+
+          {message && <div className="text-[11px] font-semibold text-emerald-300">{message}</div>}
+          {error && <div className="text-[11px] font-semibold text-red-400">{error}</div>}
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={!canSave}
-            onClick={handleSave}
-            className="flex items-center justify-center gap-1 px-4 py-1.5 rounded-lg bg-indigo-600/85 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600/85 text-xs font-bold cursor-pointer disabled:cursor-default"
-          >
-            <Save className="w-3.5 h-3.5" /> {saving ? "保存中..." : "保存"}
-          </button>
-          {hasSavedKey && (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => submit(null, null, true, "保存したキーを消しました")}
-              className="flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-red-500/30 border border-white/10 disabled:opacity-40 text-[11px] text-slate-300 cursor-pointer disabled:cursor-default"
-            >
-              <Trash2 className="w-3 h-3" /> 保存したキーを消す
-            </button>
-          )}
+        <div className="col-span-5 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-2 text-[11px] leading-relaxed text-slate-400">
+          <div className="text-xs font-bold text-slate-200">キーの保存について</div>
+          <p>
+            キーはこのPCのアプリ用データフォルダ（%APPDATA%\com.dopasero.pet）の{" "}
+            <span className="text-slate-200">adaption_settings.json</span> にだけ保存されます。exe
+            やインストーラーには入りません。
+          </p>
+          <p>設定画面で保存したキーは .env のキーより優先されます。保存するとすぐ反映され、再起動はいりません。</p>
+          <p>
+            モデル名を空のままにすると、.env の ADAPTION_MODEL、それも無ければ既定の{" "}
+            <span className="text-slate-200">{status.adaption_default_model}</span> を使います。
+          </p>
+          <p>キーが無いときは、ネットにつながずにローカルモードで動きます。</p>
         </div>
-
-        {message && <div className="text-[11px] font-semibold text-emerald-300">{message}</div>}
-        {error && <div className="text-[11px] font-semibold text-red-400">{error}</div>}
       </div>
 
-      <div className="col-span-5 rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col gap-2 text-[11px] leading-relaxed text-slate-400">
-        <div className="text-xs font-bold text-slate-200">キーの保存について</div>
-        <p>
-          キーはこのPCのアプリ用データフォルダ（%APPDATA%\com.dopasero.pet）の{" "}
-          <span className="text-slate-200">adaption_settings.json</span> にだけ保存されます。exe
-          やインストーラーには入りません。
-        </p>
-        <p>設定画面で保存したキーは .env のキーより優先されます。保存するとすぐ反映され、再起動はいりません。</p>
-        <p>
-          モデル名を空のままにすると、.env の ADAPTION_MODEL、それも無ければ既定の{" "}
-          <span className="text-slate-200">{status.adaption_default_model}</span> を使います。
-        </p>
-        <p>キーが無いときは、ネットにつながずにローカルモードで動きます。</p>
-      </div>
+      {/* mischief が無い（古いバックエンド）ときは出さない */}
+      {status.mischief && <MischiefSettings status={status} onSaved={onSaved} />}
     </div>
   );
 }
