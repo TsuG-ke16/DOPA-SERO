@@ -46,7 +46,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "sprites/*.png"
+        "art/kid/*.png",
+        "art/items/*.png"
       ],
       "matches": [
         "http://*/*",

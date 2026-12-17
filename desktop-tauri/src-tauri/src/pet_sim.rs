@@ -71,20 +71,21 @@ impl Default for Tuning {
 }
 
 const WALK_SPEED: f64 = 60.0; // 論理px/秒
+const CLIMB_SPEED: f64 = 120.0; // 壁よじ登りの速さ（論理px/秒）
 const GRAVITY: f64 = 2200.0; // 論理px/秒^2
 const MAX_FALL_SPEED: f64 = 1800.0;
-// 跳べる高さと横の距離。最初は 520 / 700 にしていたが、ふつうに置いたウィンドウの
-// タイトルバーは床（タスクバーの上）から 700〜1000px 上にあることが多く、
-// 実機で「タスクバーの上しか歩かない」原因になった。画面の高さぶん跳べるようにする
-const MAX_JUMP_HEIGHT: f64 = 1400.0; // これより高いウィンドウには跳ばない
+// 1回のジャンプで届く自然な高さ（従来の1400pxから約1/3に抑えたマリオ高さ）。
+// これより高いウィンドウへは、側面や画面の端をよじ登って乗る！
+const MAX_JUMP_HEIGHT: f64 = 520.0;
+const MAX_CLIMB_TARGET_HEIGHT: f64 = 1400.0;
 const MAX_JUMP_REACH: f64 = 1600.0; // 横にこれより遠いウィンドウには跳ばない
 /// 床にいるとき、次の動きを決めるたびに跳び乗りを試す確率
-const JUMP_CHANCE_FLOOR: f64 = 0.45;
-/// ウィンドウの上にいるとき、ほかのウィンドウへ跳び移る確率
+const JUMP_CHANCE_FLOOR: f64 = 0.25;
+/// ウィンドウの上にいるとき、ほかのウィンドウへマリオ風に跳び移る確率
 const JUMP_CHANCE_WINDOW: f64 = 0.15;
-/// 床にこの秒数いたら、乗れるウィンドウがあれば必ず跳ぶ
-const FLOOR_BORED_SEC: f64 = 6.0;
-const JUMP_CLEARANCE: f64 = 40.0; // 着地するふちより、これだけ高く跳び上がる
+/// 床にこの秒数いたら、乗れるウィンドウがあれば必ず向かう
+const FLOOR_BORED_SEC: f64 = 7.0;
+const JUMP_CLEARANCE: f64 = 64.0; // 着地するふちと出発点の高いほうより、これだけ高く放物線の頂点をとる
 /// 乗っているウィンドウがこれより速く動いたら、しがみつけずに振り落とされる（論理px/秒）
 const SHAKE_OFF_SPEED: f64 = 1500.0;
 /// 1フレームを細かく分けて計算するときの、1回分の最大の秒数。
@@ -100,6 +101,8 @@ pub enum Mode {
     Sit,
     /// 落ちている・跳んでいる途中（上向きの速度でもこれ）
     Fall,
+    /// ウィンドウの側面や画面の端をよじ登っている
+    Climb,
     /// ユーザーにつかまれている
     Dragged,
 }
@@ -111,9 +114,19 @@ impl Mode {
             Mode::Idle => "idle",
             Mode::Sit => "sit",
             Mode::Fall => "fall",
+            Mode::Climb => "climb",
             Mode::Dragged => "dragged",
         }
     }
+}
+
+/// よじ登っている壁の種類
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ClimbWall {
+    /// ウィンドウの側面（side: -1 = 左壁, 1 = 右壁）
+    Window { id: isize, side: i32 },
+    /// 画面の左右の端（side: -1 = 左端, 1 = 右端, target_y = 登る目標の y）
+    ScreenEdge { side: i32, target_y: f64 },
 }
 
 /// ドパる・セロる中の特別な動き。mischief.rs の act を desktop_pet.rs がこれに直して渡す
@@ -163,6 +176,8 @@ pub struct Pet {
     pub mode: Mode,
     /// None なら空中
     pub ground: Option<Ground>,
+    /// よじ登り中の壁（Mode::Climb のとき Some）
+    climb: Option<ClimbWall>,
     /// 今の動き（歩く・休む・座る）を続ける残り秒数
     timer: f64,
     /// つかまれている間の、直前のフレームの位置（投げたときの速さを出すため）
@@ -197,6 +212,7 @@ impl Pet {
             facing: 1,
             mode: Mode::Fall,
             ground: None,
+            climb: None,
             timer: 0.0,
             drag_prev: (x, y),
             drag_v: (0.0, 0.0),
@@ -352,6 +368,7 @@ impl Pet {
     pub fn grab(&mut self) {
         self.mode = Mode::Dragged;
         self.ground = None;
+        self.climb = None;
         self.vx = 0.0;
         self.vy = 0.0;
         self.drag_prev = (self.x, self.y);
@@ -393,6 +410,7 @@ impl Pet {
         self.vy = 0.0;
         self.mode = Mode::Fall;
         self.ground = None;
+        self.climb = None;
         self.drag_prev = (x, y);
         self.drag_v = (0.0, 0.0);
     }
@@ -406,6 +424,7 @@ impl Pet {
         self.vx = 0.0;
         self.mode = Mode::Fall;
         self.ground = None;
+        self.climb = None;
     }
 
     // ───────── 1フレーム進める ─────────
@@ -422,7 +441,7 @@ impl Pet {
             self.prepare_act(world, t);
         }
         // ① 足場（床・ウィンドウ）が動いた・消えた・縮んだのに合わせる。フレームに1回だけ
-        if self.mode != Mode::Fall {
+        if self.mode != Mode::Fall && self.mode != Mode::Climb {
             self.follow_ground(dt, world, t);
         }
         // ② 動きは細かい時間に分けて計算する（重力の計算がフレーム間隔に左右されないように）
@@ -432,6 +451,7 @@ impl Pet {
             match self.mode {
                 Mode::Dragged => {}
                 Mode::Fall => self.step_fall(sub, world, t),
+                Mode::Climb => self.step_climb(sub, world, t),
                 _ => self.step_grounded(sub, world, t),
             }
         }
@@ -479,6 +499,7 @@ impl Pet {
 
     /// 空中：重力で落ちて、床かウィンドウのふちに着地する
     fn step_fall(&mut self, dt: f64, world: &World, t: &Tuning) {
+        let prev_x = self.x;
         let prev_feet = self.feet();
         self.vy = (self.vy + GRAVITY * t.scale * dt).min(MAX_FALL_SPEED * t.scale);
         self.x += self.vx * dt;
@@ -493,6 +514,11 @@ impl Pet {
         } else if self.x > max_x {
             self.x = max_x;
             self.vx = -self.vx * 0.5;
+        }
+
+        // 落下中・横投げ中にウィンドウの側面へぶつかったらはね返る（上向きジャンプ中はすり抜ける）
+        if self.vy > -120.0 * t.scale {
+            self.collide_window_sides(prev_x, world, t, true);
         }
 
         // 下向きに動いているときだけ着地を調べる（跳び上がる途中はすり抜ける）
@@ -537,6 +563,7 @@ impl Pet {
         self.y = w.rect.top as f64 - self.h;
         self.vx = 0.0;
         self.vy = 0.0;
+        self.climb = None;
         self.ground = Some(Ground::Window { id: w.id, last_left: w.rect.left, last_top: w.rect.top });
         if t.can_move {
             // 着地したら、まず少し腰かける
@@ -544,6 +571,106 @@ impl Pet {
             self.timer = self.rng.range(1.5, 3.5);
         } else {
             self.start_idle(1.0);
+        }
+    }
+
+    /// ウィンドウの側面をよじ登り始める (side: -1 = 左壁, 1 = 右壁)
+    fn start_climb_window(&mut self, w: &Win, side: i32, t: &Tuning) {
+        self.mode = Mode::Climb;
+        self.ground = None;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.floor_time = 0.0;
+        self.climb = Some(ClimbWall::Window { id: w.id, side });
+        self.x = if side < 0 {
+            w.rect.left as f64 - self.w + 8.0 * t.scale
+        } else {
+            w.rect.right as f64 - 8.0 * t.scale
+        };
+        // ウィンドウの下端より下にいたら、下端付近につかまらせる
+        if self.y > w.rect.bottom as f64 - self.h * 0.5 {
+            self.y = (w.rect.bottom as f64 - self.h * 0.5).max(w.rect.top as f64);
+        }
+        self.facing = if side < 0 { 1 } else { -1 };
+    }
+
+    /// 画面の左右の端をよじ登り始める (side: -1 = 左端, 1 = 右端)
+    fn start_climb_screen_edge(&mut self, world: &World, side: i32, target_y: f64) {
+        self.mode = Mode::Climb;
+        self.ground = None;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        let clamped_target = target_y.clamp(world.floor.top as f64 + 4.0, self.y);
+        self.climb = Some(ClimbWall::ScreenEdge { side, target_y: clamped_target });
+        self.x = if side < 0 {
+            world.floor.left as f64
+        } else {
+            world.floor.right as f64 - self.w
+        };
+        self.facing = if side < 0 { -1 } else { 1 };
+    }
+
+    /// よじ登り中の1サブステップ
+    fn step_climb(&mut self, dt: f64, world: &World, t: &Tuning) {
+        if !t.can_move || self.act != Act::None {
+            self.start_fall();
+            return;
+        }
+        let Some(wall) = self.climb else {
+            self.start_fall();
+            return;
+        };
+        let dy = CLIMB_SPEED * t.speed_mult * t.scale * dt;
+        match wall {
+            ClimbWall::Window { id, side } => {
+                let Some((_, w)) = world.find(id) else {
+                    self.start_fall();
+                    return;
+                };
+                self.x = if side < 0 {
+                    w.rect.left as f64 - self.w + 8.0 * t.scale
+                } else {
+                    w.rect.right as f64 - 8.0 * t.scale
+                };
+                self.facing = if side < 0 { 1 } else { -1 };
+                self.y -= dy;
+
+                // タイトルバーの上端まで登りきったら、ぽこっと上に乗る！
+                if self.feet() <= w.rect.top as f64 + 6.0 * t.scale {
+                    let target_x = if side < 0 {
+                        w.rect.left as f64 + 6.0 * t.scale
+                    } else {
+                        w.rect.right as f64 - self.w - 6.0 * t.scale
+                    };
+                    self.x = target_x.clamp(
+                        world.floor.left as f64,
+                        (world.floor.right as f64 - self.w).max(world.floor.left as f64),
+                    );
+                    self.land_on_window(w, t);
+                }
+            }
+            ClimbWall::ScreenEdge { side, target_y } => {
+                self.x = if side < 0 {
+                    world.floor.left as f64
+                } else {
+                    world.floor.right as f64 - self.w
+                };
+                self.facing = if side < 0 { -1 } else { 1 };
+                self.y -= dy;
+
+                if self.y <= target_y.max(world.floor.top as f64) {
+                    self.climb = None;
+                    // 登りきった高さから届くウィンドウがあればマリオ風に飛び乗る
+                    if self.try_jump_only(world, t) {
+                        return;
+                    }
+                    // なければ壁からふわっと飛び降りる
+                    self.start_fall();
+                    self.vx = -side as f64 * 150.0 * t.scale;
+                    self.vy = -220.0 * t.scale;
+                    self.facing = -side;
+                }
+            }
         }
     }
 
@@ -569,7 +696,11 @@ impl Pet {
         // 今の動きを続ける
         self.timer -= dt;
         if self.mode == Mode::Walk {
+            let prev_x = self.x;
             self.x += self.facing as f64 * WALK_SPEED * t.speed_mult * t.scale * dt;
+            if self.collide_window_sides(prev_x, world, t, false) && self.mode == Mode::Fall {
+                return;
+            }
             self.check_edges(world, t);
             if self.mode == Mode::Fall {
                 return;
@@ -582,6 +713,76 @@ impl Pet {
         }
     }
 
+    /// ウィンドウの側面（左右の壁）との当たり判定。
+    /// 横からぶつかったとき：
+    /// - 落下/投げ中 (falling = true): 側面で跳ね返る
+    /// - 歩行中 (falling = false): 乗れるウィンドウならマリオ風に飛び乗るか、引き返す
+    fn collide_window_sides(&mut self, prev_x: f64, world: &World, t: &Tuning, falling: bool) -> bool {
+        let current_id = match self.ground {
+            Some(Ground::Window { id, .. }) => Some(id),
+            _ => None,
+        };
+        let body_top = self.y + 12.0 * t.scale;
+        let body_bottom = self.feet() - 18.0 * t.scale;
+        if body_bottom <= body_top {
+            return false;
+        }
+        let eps = 2.0 * t.scale;
+
+        for (i, w) in world.windows.iter().enumerate() {
+            if Some(w.id) == current_id {
+                continue;
+            }
+            let w_top = w.rect.top as f64;
+            let w_bottom = w.rect.bottom as f64;
+            if body_bottom <= w_top || body_top >= w_bottom {
+                continue;
+            }
+            let w_left = w.rect.left as f64;
+            let w_right = w.rect.right as f64;
+
+            // 右へ動いてウィンドウの左壁に当たった
+            let hit_left = prev_x + self.w <= w_left + eps && self.x + self.w > w_left;
+            // 左へ動いてウィンドウの右壁に当たった
+            let hit_right = prev_x >= w_right - eps && self.x < w_right;
+
+            if hit_left || hit_right {
+                if hit_left {
+                    self.x = w_left - self.w;
+                } else {
+                    self.x = w_right;
+                }
+
+                if falling {
+                    let speed = self.vx.abs() * 0.55;
+                    self.vx = if hit_left { -speed } else { speed };
+                    self.facing = if hit_left { -1 } else { 1 };
+                } else {
+                    // 歩いて壁に当たった：上へ乗れるなら、届かない高さはよじ登り、届く高さはたまにジャンプorよじ登り
+                    let rise = self.feet() - w_top;
+                    if rise > 0.0
+                        && rise <= MAX_CLIMB_TARGET_HEIGHT * t.scale
+                        && self.landing_x(world, i).is_some()
+                    {
+                        let side = if hit_left { -1 } else { 1 };
+                        if rise <= MAX_JUMP_HEIGHT * t.scale && self.rng.chance(0.20) {
+                            if let Some(tx) = self.landing_x(world, i) {
+                                self.jump_to(tx, w_top, t);
+                                return true;
+                            }
+                        } else if self.rng.chance(if rise > MAX_JUMP_HEIGHT * t.scale { 0.65 } else { 0.45 }) {
+                            self.start_climb_window(w, side, t);
+                            return true;
+                        }
+                    }
+                    self.facing = if hit_left { -1 } else { 1 };
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     /// 歩いていて、足場のはしに来たときの処理
     fn check_edges(&mut self, world: &World, t: &Tuning) {
         match self.ground {
@@ -590,9 +791,19 @@ impl Pet {
                 let max_x = world.floor.right as f64 - self.w;
                 if self.x <= min_x {
                     self.x = min_x;
+                    if self.rng.chance(0.25) {
+                        let target_y = (self.y - self.rng.range(180.0, 420.0) * t.scale).max(world.floor.top as f64 + 40.0);
+                        self.start_climb_screen_edge(world, -1, target_y);
+                        return;
+                    }
                     self.facing = 1;
                 } else if self.x >= max_x {
                     self.x = max_x;
+                    if self.rng.chance(0.25) {
+                        let target_y = (self.y - self.rng.range(180.0, 420.0) * t.scale).max(world.floor.top as f64 + 40.0);
+                        self.start_climb_screen_edge(world, 1, target_y);
+                        return;
+                    }
                     self.facing = -1;
                 }
             }
@@ -602,7 +813,11 @@ impl Pet {
                 let off_left = cx < w.rect.left as f64;
                 let off_right = cx >= w.rect.right as f64;
                 if off_left || off_right {
-                    if self.rng.chance(0.5) {
+                    // マリオ風に、ウィンドウの端から隣のウィンドウへ飛び移れるならたまにジャンプ
+                    if self.rng.chance(0.20) && self.try_jump(world, t) {
+                        return;
+                    }
+                    if self.rng.chance(0.55) {
                         // 引き返す
                         self.facing = if off_left { 1 } else { -1 };
                         self.x = if off_left {
@@ -682,26 +897,28 @@ impl Pet {
         "乗れる"
     }
 
-    /// 近くの、自分より高いところにあるウィンドウのふちへ跳ぶ。跳べたら true
-    fn try_jump(&mut self, world: &World, t: &Tuning) -> bool {
+    /// 近くの別のウィンドウのふちへ跳ぶ（控えめジャンプ MAX_JUMP_HEIGHT 以内）。跳べたら true
+    fn try_jump_only(&mut self, world: &World, t: &Tuning) -> bool {
         let feet = self.feet();
         let cx = self.center_x();
         let current = match self.ground {
             Some(Ground::Window { id, .. }) => Some(id),
             _ => None,
         };
-        // 跳べる候補を集める：(ウィンドウの番号, 着地する横位置)
         let mut targets: Vec<(usize, f64)> = Vec::new();
         for (i, w) in world.windows.iter().enumerate() {
             if Some(w.id) == current {
                 continue;
             }
             let rise = feet - w.rect.top as f64;
-            if rise <= 10.0 * t.scale || rise > MAX_JUMP_HEIGHT * t.scale {
-                continue; // 低すぎる（下にある）・高すぎる
+            if rise > MAX_JUMP_HEIGHT * t.scale || rise < -MAX_CLIMB_TARGET_HEIGHT * t.scale {
+                continue; // 1回のジャンプでは高すぎる
+            }
+            // 床からは上にあるウィンドウのみ（床より下には跳べない）
+            if current.is_none() && self.mode != Mode::Climb && rise <= 10.0 * t.scale {
+                continue;
             }
             let Some(base) = self.landing_x(world, i) else { continue };
-            // 着地点を少しばらつかせる（いつも同じ場所に乗らないように）
             let jitter = self.rng.range(-60.0, 60.0) * t.scale;
             let tx = if self.can_stand_on(world, i, base + jitter) { base + jitter } else { base };
             if (tx - cx).abs() > MAX_JUMP_REACH * t.scale {
@@ -719,23 +936,67 @@ impl Pet {
         true
     }
 
-    /// (tx, top) のふちへ放物線で跳ぶ。ふちより JUMP_CLEARANCE だけ高く上がり、ふちまで落ちてくる
+    /// 近くのウィンドウへ跳ぶ。1回のジャンプで届かない高いウィンドウしか無ければ、
+    /// そのウィンドウの側面（または画面端）をよじ登り始める！
+    fn try_jump(&mut self, world: &World, t: &Tuning) -> bool {
+        if self.try_jump_only(world, t) {
+            return true;
+        }
+        // 届かない高さのウィンドウを探す → 側面か画面端をよじ登る！
+        let feet = self.feet();
+        let cx = self.center_x();
+        let current = match self.ground {
+            Some(Ground::Window { id, .. }) => Some(id),
+            _ => None,
+        };
+        let mut high_targets: Vec<usize> = Vec::new();
+        for (i, w) in world.windows.iter().enumerate() {
+            if Some(w.id) == current {
+                continue;
+            }
+            let rise = feet - w.rect.top as f64;
+            if rise <= MAX_JUMP_HEIGHT * t.scale || rise > MAX_CLIMB_TARGET_HEIGHT * t.scale {
+                continue;
+            }
+            if self.landing_x(world, i).is_none() {
+                continue;
+            }
+            high_targets.push(i);
+        }
+        if high_targets.is_empty() {
+            return false;
+        }
+        let pick = (self.rng.next_f64() * high_targets.len() as f64) as usize;
+        let w = &world.windows[high_targets[pick.min(high_targets.len() - 1)]];
+        let dist_l = (cx - w.rect.left as f64).abs();
+        let dist_r = (cx - w.rect.right as f64).abs();
+        let side = if dist_l <= dist_r { -1 } else { 1 };
+        self.start_climb_window(w, side, t);
+        true
+    }
+
+    /// (tx, top) のふちへマリオ風の放物線で跳ぶ。
+    /// 出発点と着地点の高いほうより JUMP_CLEARANCE だけ高く頂点をとるため、上・横・下のどれにも綺麗に弧を描いて着地する。
     fn jump_to(&mut self, tx: f64, top: f64, t: &Tuning) {
         let g = GRAVITY * t.scale;
-        let up = self.feet() - top + JUMP_CLEARANCE * t.scale; // 上がる高さ
-        let vy0 = -(2.0 * g * up).sqrt(); // その高さまで上がる初速
-        let t_up = -vy0 / g; // 一番上までの時間
-        let t_down = (2.0 * JUMP_CLEARANCE * t.scale / g).sqrt(); // ふちまで落ちる時間
+        let clearance = JUMP_CLEARANCE * t.scale;
+        let apex_y = self.feet().min(top) - clearance;
+        let up = (self.feet() - apex_y).max(24.0 * t.scale);
+        let down = (top - apex_y).max(24.0 * t.scale);
+        let vy0 = -(2.0 * g * up).sqrt(); // 頂点まで上がる初速
+        let t_up = -vy0 / g; // 頂点までの時間
+        let t_down = (2.0 * down / g).sqrt(); // 頂点からふちまで落ちる時間
         self.vx = (tx - self.center_x()) / (t_up + t_down);
         self.vy = vy0;
         self.facing = if self.vx >= 0.0 { 1 } else { -1 };
         self.mode = Mode::Fall;
         self.ground = None;
+        self.climb = None;
         self.floor_time = 0.0;
     }
 
     /// デバッグの「近くのウィンドウに乗せる」ボタン用。
-    /// 乗れるウィンドウのうちいちばん近いものへ、高い位置なら跳び、低い位置ならふちの少し上に置いて落とす。
+    /// 乗れるウィンドウのうちいちばん近いものへマリオ風の放物線で跳ぶ。
     /// 乗りにいったウィンドウの id を返す。乗れるものがなければ None
     pub fn jump_to_nearest(&mut self, world: &World, t: &Tuning) -> Option<isize> {
         if self.mode == Mode::Dragged {
@@ -759,16 +1020,11 @@ impl Pet {
         }
         let (_, i, tx) = best?;
         let top = world.windows[i].rect.top as f64;
-        if feet - top > 10.0 * t.scale {
-            self.jump_to(tx, top, t);
-        } else {
-            // 自分より低いところにある → ふちの少し上に置いて落とす
-            self.place(tx - self.w / 2.0, top - self.h - JUMP_CLEARANCE * t.scale);
-        }
+        self.jump_to(tx, top, t);
         Some(world.windows[i].id)
     }
 
-    fn start_idle(&mut self, secs: f64) {
+    pub fn start_idle(&mut self, secs: f64) {
         self.mode = Mode::Idle;
         self.timer = secs;
     }
@@ -776,6 +1032,7 @@ impl Pet {
     fn start_fall(&mut self) {
         self.mode = Mode::Fall;
         self.ground = None;
+        self.climb = None;
         self.vy = self.vy.max(0.0);
     }
 

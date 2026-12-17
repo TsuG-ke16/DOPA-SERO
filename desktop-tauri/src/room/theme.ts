@@ -85,36 +85,44 @@ export interface GlassLook {
 const rainbow = (a: number) =>
   `conic-gradient(from ${a}deg, #ff3b6b, #ffb02e, #ffe14d, #3ee08f, #23c8ff, #7c5cf5, #ff3b6b)`;
 
-/** 見た目ごとのガラス。a は虹の回転角 */
+/** 見た目ごとのガラス。a は虹の回転角
+ *  ※ ウィンドウいっぱいの角丸箱に外向きの boxShadow をかけると、角丸の外側の4隅が
+ *     四角く塗りつぶされて透明が崩れるため、発光は inset（内側）のみにする。
+ */
 export function glass(m: LookId, a: number): GlassLook {
   if (m === "dopa_max")
     return {
       bg: "rgba(255, 238, 247, 0.58)",
       ring: rainbow(a),
       w: 3,
-      glow: `0 0 18px 2px hsla(${a}, 95%, 62%, 0.75), 0 0 46px 8px hsla(${a + 140}, 95%, 62%, 0.42), 0 14px 32px rgba(40, 20, 60, 0.28)`,
+      glow: `inset 0 0 18px 2px hsla(${a}, 95%, 62%, 0.55), inset 0 0 34px 4px hsla(${a + 140}, 95%, 62%, 0.26)`,
     };
   if (m === "dopa")
-    return { bg: "rgba(255, 255, 255, 0.56)", ring: rainbow(a), w: 2, glow: `0 0 14px 1px hsla(${a}, 90%, 68%, 0.38), 0 14px 32px rgba(40, 20, 60, 0.2)` };
+    return {
+      bg: "rgba(255, 255, 255, 0.56)",
+      ring: rainbow(a),
+      w: 2,
+      glow: `inset 0 0 14px 1px hsla(${a}, 90%, 68%, 0.34)`,
+    };
   if (m === "neutral")
     return {
       bg: "rgba(255, 255, 255, 0.64)",
       ring: "linear-gradient(160deg, rgba(255, 255, 255, 0.98), rgba(255, 255, 255, 0.35))",
       w: 1.5,
-      glow: "0 14px 32px rgba(40, 30, 80, 0.18)",
+      glow: "inset 0 1px 0 rgba(255, 255, 255, 0.6)",
     };
   if (m === "sero")
     return {
       bg: "rgba(236, 255, 246, 0.6)",
       ring: "linear-gradient(160deg, rgba(244, 255, 250, 0.98), rgba(140, 222, 186, 0.75))",
       w: 1.5,
-      glow: "0 14px 32px rgba(20, 80, 60, 0.14)",
+      glow: "inset 0 1px 0 rgba(255, 255, 255, 0.55)",
     };
   return {
     bg: "rgba(204, 244, 225, 0.7)",
     ring: "linear-gradient(160deg, rgba(226, 252, 240, 0.9), rgba(160, 226, 196, 0.6))",
     w: 1,
-    glow: "0 10px 26px rgba(20, 80, 60, 0.1)",
+    glow: "inset 0 1px 0 rgba(255, 255, 255, 0.45)",
   };
 }
 
@@ -129,7 +137,7 @@ export const PLAIN_GLASS: GlassLook = {
 /** 設定ウィンドウのガラス（読みやすいように白を強く、ふちは今の見た目と同じ） */
 export function settingsGlass(m: LookId, a: number): GlassLook {
   const g = glass(m, a);
-  return { bg: "rgba(255, 255, 255, 0.9)", ring: g.ring, w: Math.max(1, g.w - 1), glow: "0 10px 26px rgba(36, 28, 58, 0.22)" };
+  return { bg: "rgba(255, 255, 255, 0.9)", ring: g.ring, w: Math.max(1, g.w - 1), glow: g.glow };
 }
 
 export function glassBoxStyle(g: GlassLook, radius: number): CSSProperties {

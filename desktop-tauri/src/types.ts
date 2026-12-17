@@ -124,6 +124,8 @@ export interface PetStatus {
   talk_level: TalkLevel;
   /** タスクバーの上に小さい部屋を出すか */
   show_taskbar: boolean;
+  /** デスクトップペットが今デスクトップ上に出ているか */
+  desktop_pet_shown?: boolean;
 }
 
 export type TalkLevel = "less" | "normal" | "more";

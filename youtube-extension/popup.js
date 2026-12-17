@@ -22,10 +22,19 @@ async function refresh() {
     if (resp && resp.connected && resp.data) {
       const d = resp.data;
       const cls = d.alignment === "dopa" ? "status-dopa" : "status-ok";
-      const modeText = d.alignment === "dopa" ? "🌈 虹色ON（ドパガキ中）" : "通常背景（ドパガキ以外）";
+      const modeText =
+        d.look_id === "dopa_max"
+          ? "🌈 限界レインボーON（ドパ最大）"
+          : d.alignment === "dopa"
+            ? "🌈 虹色ON（ドパガキ中）"
+            : "通常背景（ドパガキ以外）";
+      const displayName = d.pet_name ? `${d.pet_name}（${d.name || "-"}）` : String(d.name || "-");
       appendLine(statusBox, "接続", "● アプリ連携中", "status-ok");
-      appendLine(statusBox, "キャラ", String(d.name || "-"), cls);
+      appendLine(statusBox, "キャラ", displayName, cls);
       appendLine(statusBox, "演出", modeText);
+      if (typeof d.dopa_pt === "number" && typeof d.sero_pt === "number") {
+        appendLine(statusBox, "ポイント", `DOPA ${d.dopa_pt}pt / SERO ${d.sero_pt}pt`);
+      }
     } else {
       appendLine(statusBox, "接続", "○ アプリ未起動", "status-off");
       const note = document.createElement("div");

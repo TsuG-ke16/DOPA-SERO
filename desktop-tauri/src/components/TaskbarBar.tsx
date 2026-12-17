@@ -109,7 +109,7 @@ export function TaskbarBar() {
           {away && <img src={ROOM_IMG.peekDoor} alt="" draggable={false} className="pixelated absolute inset-0" style={{ width: PEEK_W, height: PEEK_H }} />}
           <div className="absolute inset-0" style={{ background: tintMul, mixBlendMode: "multiply" }} />
           {tintAdd !== "none" && <div className="absolute inset-0" style={{ background: tintAdd, mixBlendMode: "screen" }} />}
-          {status && !away && (
+          {status && !away && !status.desktop_pet_shown && (
             <PetSprite lookId={look} frame={bob} worn={status.worn} alt="" className="absolute" style={{ left: 140, top: 3, width: 40, height: 40 }} />
           )}
           {/* 上のつや */}

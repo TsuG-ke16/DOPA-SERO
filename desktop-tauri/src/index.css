@@ -97,3 +97,105 @@
   transform-origin: 50% 100%;
   animation: pet-breathe 8s ease-in-out infinite;
 }
+
+/* ── キャラの多彩なモーション ── */
+
+/* 待機中のゆるい呼吸 */
+@keyframes pet-idle-soft {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.03, 0.97); }
+}
+.animate-pet-idle-soft {
+  transform-origin: 50% 100%;
+  animation: pet-idle-soft 2.6s ease-in-out infinite;
+}
+
+/* トコトコ歩き（左右に揺れながら軽く弾む） */
+@keyframes pet-waddle {
+  0%, 100% { transform: translateY(0px) rotate(-4deg) scale(1.02, 0.98); }
+  25% { transform: translateY(-4px) rotate(0deg) scale(0.98, 1.03); }
+  50% { transform: translateY(0px) rotate(4deg) scale(1.02, 0.98); }
+  75% { transform: translateY(-4px) rotate(0deg) scale(0.98, 1.03); }
+}
+.animate-pet-waddle {
+  transform-origin: 50% 100%;
+  animation: pet-waddle 0.42s ease-in-out infinite;
+}
+.animate-pet-waddle-fast {
+  transform-origin: 50% 100%;
+  animation: pet-waddle 0.28s ease-in-out infinite;
+}
+
+/* 着地ぽよん（スクワッシュ＆ストレッチ） */
+@keyframes pet-land {
+  0% { transform: scale(1.16, 0.82); }
+  45% { transform: scale(0.94, 1.08); }
+  75% { transform: scale(1.03, 0.97); }
+  100% { transform: scale(1, 1); }
+}
+.animate-pet-land {
+  transform-origin: 50% 100%;
+  animation: pet-land 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* うれしいジャンプ（なでられたとき・ごきげん時） */
+@keyframes pet-happy {
+  0% { transform: translateY(0) scale(1, 1) rotate(0deg); }
+  20% { transform: translateY(2px) scale(1.12, 0.86) rotate(-4deg); }
+  48% { transform: translateY(-14px) scale(0.94, 1.09) rotate(4deg); }
+  72% { transform: translateY(1px) scale(1.06, 0.93) rotate(-2deg); }
+  100% { transform: translateY(0) scale(1, 1) rotate(0deg); }
+}
+.animate-pet-happy {
+  transform-origin: 50% 100%;
+  animation: pet-happy 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ぐ〜っと伸び */
+@keyframes pet-stretch {
+  0%, 100% { transform: scale(1, 1); }
+  35%, 65% { transform: scale(0.92, 1.12) translateY(-2px); }
+}
+.animate-pet-stretch {
+  transform-origin: 50% 100%;
+  animation: pet-stretch 1.3s ease-in-out both;
+}
+
+/* きょろきょろ・ゆらゆら */
+@keyframes pet-sway {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-6deg); }
+  75% { transform: rotate(6deg); }
+}
+.animate-pet-sway {
+  transform-origin: 50% 100%;
+  animation: pet-sway 1.4s ease-in-out both;
+}
+
+/* ぴょんっ（小さいホップ） */
+@keyframes pet-mini-hop {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  25% { transform: translateY(1px) scale(1.08, 0.92); }
+  55% { transform: translateY(-10px) scale(0.96, 1.06); }
+  82% { transform: translateY(1px) scale(1.04, 0.96); }
+}
+.animate-pet-mini-hop {
+  transform-origin: 50% 100%;
+  animation: pet-mini-hop 0.55s ease-out both;
+}
+
+/* 壁よじ登り（手足を交互に動かしてよいしょ、よいしょ） */
+@keyframes pet-climb {
+  0%, 100% { transform: translateY(1px) rotate(-7deg) scale(0.96, 1.05); }
+  25% { transform: translateY(-3px) rotate(0deg) scale(1.04, 0.96); }
+  50% { transform: translateY(1px) rotate(7deg) scale(0.96, 1.05); }
+  75% { transform: translateY(-3px) rotate(0deg) scale(1.04, 0.96); }
+}
+.animate-pet-climb {
+  transform-origin: 50% 50%;
+  animation: pet-climb 0.44s ease-in-out infinite;
+}
+.animate-pet-climb-fast {
+  transform-origin: 50% 50%;
+  animation: pet-climb 0.28s ease-in-out infinite;
+}

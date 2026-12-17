@@ -94,6 +94,8 @@ pub struct AppRuntime {
     /// アプリを起動した時刻。ドパる・セロるの時間（クールダウンなど）はここからの秒数で数える。
     /// inner の外に置いて、ロックを取らずに読めるようにしている
     pub started_at: Instant,
+    /// デスクトップペットが今デスクトップに出ているか（出ている間は部屋・タスクバーから隠す）
+    pub desktop_pet_shown: std::sync::atomic::AtomicBool,
 }
 
 impl AppRuntime {
@@ -139,6 +141,7 @@ impl AppRuntime {
             http_client: reqwest::Client::new(),
             last_event_ts: Mutex::new(Instant::now() - Duration::from_secs(5)),
             started_at: Instant::now(),
+            desktop_pet_shown: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -333,6 +336,7 @@ impl AppRuntime {
             "pet_name": g.state.pet_name,
             "talk_level": g.state.talk_level,
             "show_taskbar": g.state.show_taskbar,
+            "desktop_pet_shown": self.desktop_pet_shown.load(std::sync::atomic::Ordering::SeqCst),
             "mischief": g.mischief.status_json(
                 &g.state.mischief,
                 g.state.frenemy_enabled,
@@ -892,6 +896,7 @@ fn toggle_main_window(app: tauri::AppHandle) {
         } else {
             let _ = win.show();
             let _ = win.unminimize();
+            clamp_webview_to_work_area(&win);
             let _ = win.set_focus();
         }
     }
@@ -1130,6 +1135,7 @@ fn open_settings_window(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();
         let _ = win.unminimize();
+        clamp_webview_to_work_area(&win);
         let _ = win.set_focus();
     }
 }
@@ -1240,7 +1246,12 @@ fn resolve_settings_dir(app: &tauri::App, fallback: &Path) -> PathBuf {
 
 fn position_windows(app: &tauri::App) {
     if let Some(tb) = app.get_webview_window("taskbar") {
-        if let Ok(Some(monitor)) = tb.current_monitor() {
+        let monitor = tb
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| tb.primary_monitor().ok().flatten());
+        if let Some(monitor) = monitor {
             let work = monitor.work_area();
             let scale = monitor.scale_factor();
             let tb_w = (268.0 * scale) as i32;
@@ -1248,29 +1259,27 @@ fn position_windows(app: &tauri::App) {
             let margin_x = (20.0 * scale) as i32;
             let x = work.position.x + work.size.width as i32 - tb_w - margin_x;
             let y = work.position.y + work.size.height as i32 - tb_h - 4;
-            let _ = tb.set_position(PhysicalPosition::new(x.max(0), y.max(0)));
+            let _ = tb.set_position(PhysicalPosition::new(x.max(work.position.x), y.max(work.position.y)));
 
             if let Some(main_win) = app.get_webview_window("main") {
                 let mw = (760.0 * scale) as i32;
                 let mh = (470.0 * scale) as i32;
                 let mx = work.position.x + work.size.width as i32 - mw - margin_x;
                 let my = y - mh - (12.0 * scale) as i32;
-                let _ = main_win.set_position(PhysicalPosition::new(mx.max(8), my.max(8)));
+                let _ = main_win.set_position(PhysicalPosition::new(
+                    mx.max(work.position.x + 8),
+                    my.max(work.position.y + 8),
+                ));
             }
         }
     }
 }
 
-fn clamp_window_to_work_area(win: &tauri::Window) {
-    let Ok(Some(monitor)) = win.current_monitor() else {
-        return;
-    };
-    let Ok(pos) = win.outer_position() else {
-        return;
-    };
-    let Ok(size) = win.outer_size() else {
-        return;
-    };
+fn clamp_pos_to_monitor(
+    pos: PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+    monitor: &tauri::Monitor,
+) -> Option<PhysicalPosition<i32>> {
     let wa = monitor.work_area();
     let min_x = wa.position.x;
     let min_y = wa.position.y;
@@ -1280,8 +1289,69 @@ fn clamp_window_to_work_area(win: &tauri::Window) {
     let clamped_x = pos.x.clamp(min_x, max_x);
     let clamped_y = pos.y.clamp(min_y, max_y);
     if clamped_x != pos.x || clamped_y != pos.y {
-        let _ = win.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+        Some(PhysicalPosition::new(clamped_x, clamped_y))
+    } else {
+        None
     }
+}
+
+fn clamp_window_to_work_area(win: &tauri::Window) {
+    let Some(monitor) = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+    else {
+        return;
+    };
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
+    let Ok(size) = win.outer_size() else {
+        return;
+    };
+    if let Some(next) = clamp_pos_to_monitor(pos, size, &monitor) {
+        let _ = win.set_position(next);
+    }
+}
+
+fn clamp_webview_to_work_area(win: &tauri::WebviewWindow) {
+    let Some(monitor) = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+    else {
+        return;
+    };
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
+    let Ok(size) = win.outer_size() else {
+        return;
+    };
+    if let Some(next) = clamp_pos_to_monitor(pos, size, &monitor) {
+        let _ = win.set_position(next);
+    }
+}
+
+/// Windows のドラッグ移動ループ中は Moved 内の set_position がマウス位置に上書きされるため、
+/// 最後の Moved から 120ms 後（ドラッグ終了後）にも確実にタスクバーの上へ押し戻す。
+static LAST_MOVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn schedule_post_drag_clamp(win: &tauri::Window) {
+    let seq = LAST_MOVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let app = win.app_handle().clone();
+    let label = win.label().to_string();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if LAST_MOVE_SEQ.load(std::sync::atomic::Ordering::SeqCst) != seq {
+            return;
+        }
+        if let Some(w) = app.get_webview_window(&label) {
+            clamp_webview_to_work_area(&w);
+        }
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1368,6 +1438,7 @@ pub fn run() {
             }
             if let tauri::WindowEvent::Moved(_) = event {
                 clamp_window_to_work_area(win);
+                schedule_post_drag_clamp(win);
             }
         })
         .setup(move |app| {
