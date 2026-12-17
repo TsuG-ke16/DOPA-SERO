@@ -18,6 +18,7 @@ import { DebugPanel } from "./components/DebugPanel";
 import { FocusReportModal } from "./components/FocusReportModal";
 import { PetSprite } from "./pet/PetSprite";
 import { GlassBox, useLookClock } from "./room/Glass";
+import { RoomDecor } from "./room/RoomDecor";
 import {
   FONT_DOT,
   FONT_UI,
@@ -200,6 +201,8 @@ export default function App() {
               closetOpen={closetOpen}
               onKid={handleKid}
               onCloset={() => setClosetOpen(true)}
+              onFocus={() => setPanelMode("focus")}
+              onReport={() => setPanelMode("report")}
               onNote={setNote}
               onRefresh={refresh}
             />
@@ -248,6 +251,8 @@ function Room({
   closetOpen,
   onKid,
   onCloset,
+  onFocus,
+  onReport,
   onNote,
   onRefresh,
 }: {
@@ -258,6 +263,8 @@ function Room({
   closetOpen: boolean;
   onKid: () => void;
   onCloset: () => void;
+  onFocus: () => void;
+  onReport: () => void;
   onNote: (s: string) => void;
   onRefresh: () => Promise<void>;
 }) {
@@ -373,13 +380,44 @@ function Room({
     >
       {/* 部屋の絵の下にしく層（まどの外、モニターの画面、びんの中身）。部屋の絵のその場所はすけている */}
       <div className="absolute" style={{ left: 212, top: 44, width: 140, height: 108, background: SKY[look] }} />
-      <div className="absolute" style={{ left: 512, top: 168, width: 84, height: 56, background: screenBg, boxShadow: screenGlow }} />
+      <div
+        className="absolute flex flex-col items-center justify-center"
+        style={{
+          left: 512,
+          top: 168,
+          width: 84,
+          height: 56,
+          background: status.focus?.active ? "#0b2e26" : screenBg,
+          boxShadow: status.focus?.active ? "0 0 12px rgba(16, 185, 129, 0.72)" : screenGlow,
+        }}
+      >
+        {status.focus?.active && (
+          <>
+            <span
+              className="text-[13px] font-bold leading-none tabular-nums"
+              style={{ color: "#6ee7b7", fontFamily: FONT_DOT }}
+            >
+              {String(Math.floor(status.focus.remaining_sec / 60)).padStart(2, "0")}:
+              {String(status.focus.remaining_sec % 60).padStart(2, "0")}
+            </span>
+            <span
+              className="text-[9px] font-bold mt-0.5 leading-none"
+              style={{ color: status.focus.paused ? "#fde68a" : "#a7f3d0", fontFamily: FONT_UI }}
+            >
+              {status.focus.paused ? "いちじ停止" : "集中中"}
+            </span>
+          </>
+        )}
+      </div>
       <Jar x={524} value={status.dopa_pt} fill={dj} />
       <Jar x={572} value={status.sero_pt} fill={sj} />
 
       <img src={ROOM_IMG.room} alt="" draggable={false} className="pixelated absolute left-0 top-0" style={{ width: ROOM_W, height: ROOM_H }} />
       {away && <OpenDoorOutside look={look} />}
       {closetOpen && <OpenClosetOverlay />}
+
+      {/* 案A：ドパ寄り・セロ寄りごとの部屋内装小物 */}
+      <RoomDecor look={look} a={a} />
 
       {/* 部屋ぜんたいの明かり */}
       <div className="absolute inset-0 pointer-events-none" style={{ background: tintMul, mixBlendMode: "multiply" }} />
@@ -414,6 +452,20 @@ function Room({
       <Hotspot left={14} top={36} width={154} height={312} title="きがえる" onClick={onCloset}>
         <Tag top={150} maxWidth={146}>
           きがえる
+        </Tag>
+      </Hotspot>
+
+      {/* 棚の上の本（クリックできろく） */}
+      <Hotspot left={460} top={42} width={60} height={70} title="きろく" onClick={onReport}>
+        <Tag top={18} maxWidth={76}>
+          きろく
+        </Tag>
+      </Hotspot>
+
+      {/* パソコンの画面（クリックでいっしょに集中） */}
+      <Hotspot left={500} top={156} width={108} height={84} title="いっしょに集中" onClick={onFocus}>
+        <Tag top={24} maxWidth={112}>
+          {status.focus?.active ? "集中中" : "いっしょに集中"}
         </Tag>
       </Hotspot>
 
