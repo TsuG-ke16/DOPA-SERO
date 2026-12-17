@@ -603,23 +603,23 @@ function Room({
           {sleeping && <SleepZzz left={374} top={242} />}
           {line && !status.souvenir && (
             <div
-              className="absolute text-center px-2.5 py-1.5 pointer-events-none"
+              className="absolute z-15 text-center px-3 py-1.5 pointer-events-none"
               style={{
-                left: sleeping ? 276 : 372,
-                top: sleeping ? 210 : 188,
-                width: 152,
+                left: sleeping ? 350 : 448,
+                top: sleeping ? 226 : 220,
+                minWidth: 136,
+                maxWidth: 256,
+                width: "max-content",
                 fontFamily: FONT_DOT,
-                fontSize: 14,
-                lineHeight: 1.3,
-                background: sleeping ? "rgba(226, 232, 240, 0.88)" : "rgba(255, 255, 255, 0.86)",
-                borderRadius: 12,
-                boxShadow: "0 4px 12px rgba(36, 28, 58, 0.18)",
-                transform: "translateY(-100%)",
-                // 長いセリフは2行までにして、それより後は「…」にする
-                display: "-webkit-box",
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: "vertical",
-                overflow: "hidden",
+                fontSize: 13,
+                lineHeight: 1.42,
+                background: sleeping ? "rgba(226, 232, 240, 0.92)" : "rgba(255, 255, 255, 0.92)",
+                borderRadius: 14,
+                boxShadow: "0 4px 14px rgba(36, 28, 58, 0.20)",
+                transform: "translate(-50%, -100%)",
+                color: INK,
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
               }}
             >
               {line}
