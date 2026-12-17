@@ -176,9 +176,9 @@ impl AppRuntime {
         say(&mut g, text, acc);
     }
 
-    /// Adaption の設定がオンか（オフのときにふだんのセリフを Adaption の予備のセリフで上書きしないために見る）
+    /// Adaption はクラウドプロキシ経由で常時オン（ローカルキーがあれば直接接続）
     pub fn adaption_enabled(&self) -> bool {
-        self.adaption_cfg.read().map(|c| c.enabled()).unwrap_or(false)
+        true
     }
 
     pub fn spawn_adaption(self: &Arc<Self>, event_context: &str, force: bool) {
@@ -468,11 +468,6 @@ impl AppRuntime {
                     self.set_dialogue("……♪（なでられて反応を考え中…）".into(), None);
                 }
                 self.spawn_adaption("pet_clicked", true);
-                json!({"ok": true})
-            }
-            "reishou" => {
-                self.set_dialogue("😏 ……（冷笑を準備中…）".into(), Some("#818CF8".into()));
-                self.spawn_adaption("reishou", true);
                 json!({"ok": true})
             }
             "adapt_now" => {
@@ -988,12 +983,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 let mut rng = rand::rng();
                 // しゃべる量が「少なめ」のときは、定期のひとこと（Adaption）は出さない
                 if trigger_adapt.is_none() && g.state.trip.is_none() && g.state.talk_level != "less" {
-                    let ctx = if res.activity == "dopa" && rng.random::<f64>() < 0.35 {
-                        "reishou"
-                    } else {
-                        "periodic"
-                    };
-                    trigger_adapt = Some((ctx, false));
+                    trigger_adapt = Some(("periodic", false));
                 }
             }
 

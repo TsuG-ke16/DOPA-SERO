@@ -38,7 +38,6 @@ export function FocusReportModal({
   status,
   look,
   bob,
-  onChangeMode,
   onClose,
   onRefresh,
 }: {
@@ -46,7 +45,6 @@ export function FocusReportModal({
   status: PetStatus;
   look: LookId;
   bob: number;
-  onChangeMode: (m: "focus" | "report") => void;
   onClose: () => void;
   onRefresh: () => Promise<void>;
 }) {
@@ -102,29 +100,20 @@ export function FocusReportModal({
           className="no-scrollbar overflow-y-auto"
           style={{ maxHeight: 350 }}
         >
-          {/* Header + Mode Switch */}
+          {/* Independent Modal Header (no tab switcher) */}
           <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-1.5 bg-slate-200/70 p-1 rounded-full">
-              <button
-                type="button"
-                onClick={() => onChangeMode("focus")}
-                className={`px-3 py-1 rounded-full text-[12px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition ${
-                  mode === "focus" ? "bg-teal-700 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <Clock className="w-3.5 h-3.5" />
-                いっしょに集中
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeMode("report")}
-                className={`px-3 py-1 rounded-full text-[12px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition ${
-                  mode === "report" ? "bg-teal-700 text-white shadow-sm" : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                <BarChart3 className="w-3.5 h-3.5" />
-                きろく
-              </button>
+            <div className="flex items-center gap-1.5 text-[14px] font-extrabold" style={{ color: "#0f766e" }}>
+              {mode === "focus" ? (
+                <>
+                  <Clock className="w-4 h-4" />
+                  <span>いっしょに集中</span>
+                </>
+              ) : (
+                <>
+                  <BarChart3 className="w-4 h-4" />
+                  <span>きろく</span>
+                </>
+              )}
             </div>
             <button
               type="button"

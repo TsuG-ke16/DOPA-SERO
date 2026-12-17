@@ -8,16 +8,15 @@ import type { ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { fetchStatus, sendAction } from "../api";
-import type { AdaptionSummary, AppSettings, GameEntry, MischiefFrequency, MischiefKind, MischiefStatus, PetStatus, TalkLevel } from "../types";
+import type { AppSettings, GameEntry, MischiefFrequency, MischiefKind, MischiefStatus, PetStatus, TalkLevel } from "../types";
 import { FREQUENCIES, MISCHIEF_KINDS } from "../components/mischiefKinds";
 import { GlassBox, useLookClock } from "../room/Glass";
 import { FONT_UI, INK, INK_SUB, asLook, settingsGlass } from "../room/theme";
 
-type SectionId = "kid" | "mischief" | "ai" | "app";
+type SectionId = "kid" | "mischief" | "app";
 const SECTIONS: [SectionId, string][] = [
   ["kid", "この子"],
-  ["mischief", "ドパる・セロる"],
-  ["ai", "AI"],
+  ["mischief", "ドパガキの暴走"],
   ["app", "アプリ"],
 ];
 
@@ -161,7 +160,7 @@ export function SettingsView() {
                 </Row>
               </Section>
 
-              <Section id="mischief" title="ドパる・セロる" refs={sectionRefs}>
+              <Section id="mischief" title="ドパガキの暴走・セロる" refs={sectionRefs}>
                 {status.mischief ? (
                   <MischiefRows m={status.mischief} onSaved={refresh} say={say} fail={fail} />
                 ) : (
@@ -169,10 +168,6 @@ export function SettingsView() {
                     このバージョンでは使えません
                   </div>
                 )}
-              </Section>
-
-              <Section id="ai" title="AI（Adaption）" refs={sectionRefs}>
-                <AiRows status={status} onSaved={refresh} say={say} fail={fail} />
               </Section>
 
               <Section id="app" title="アプリ" refs={sectionRefs}>
@@ -296,7 +291,7 @@ function MischiefRows({
         <Row label="ちょっかいの多さ">
           <Seg options={FREQUENCIES} value={m.frequency} disabled={busy} onChange={(v) => save({ frequency: v })} />
         </Row>
-        <SubHead color="#e2337d">ドパる</SubHead>
+        <SubHead color="#e2337d">ドパガキの暴走</SubHead>
         {kindRows("doparu")}
         <SubHead color="#2f9e6e">セロる</SubHead>
         {kindRows("seroru")}
@@ -400,131 +395,6 @@ function GameRow({
         </div>
       )}
     </div>
-  );
-}
-
-// ───────── AI ─────────
-
-function AiRows({
-  status,
-  onSaved,
-  say,
-  fail,
-}: {
-  status: PetStatus;
-  onSaved: () => Promise<void>;
-  say: (s: string) => void;
-  fail: (s: string) => void;
-}) {
-  const [editKey, setEditKey] = useState(false);
-  const [editModel, setEditModel] = useState(false);
-  const [key, setKey] = useState("");
-  const [model, setModel] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  // Rust の save_adaption_settings に送る値のルール:
-  //   apiKey:   文字列 → 新しいキーとして保存 / null → 今のキーのまま
-  //   model:    ""     → 保存したモデルを消す / 文字列 → 保存 / null → 今のまま
-  //   clearKey: true   → 保存したキーを消す（.env にキーがあればそちらに戻る）
-  const submit = async (apiKey: string | null, modelArg: string | null, clearKey: boolean, done: (s: AdaptionSummary) => string) => {
-    if (saving) return false;
-    setSaving(true);
-    try {
-      const s = await invoke<AdaptionSummary>("save_adaption_settings", { apiKey, model: modelArg, clearKey });
-      // キーは保存したらすぐ入力欄から消す（state に残し続けない）
-      setKey("");
-      setModel("");
-      setEditKey(false);
-      setEditModel(false);
-      say(done(s));
-      await onSaved();
-      return true;
-    } catch (e) {
-      fail(errText(e, "保存できませんでした"));
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const src = status.adaption_key_source;
-  const keyText = src === "settings" ? status.adaption_key_hint : src === "env" ? `.env (${status.adaption_key_hint})` : "なし";
-
-  return (
-    <>
-      <Row label="AIでしゃべる" desc="APIキーがあるとオン。ないときはネットにつながず、用意したセリフでしゃべります">
-        <span className="text-[12px] font-bold" style={{ color: status.adaption_enabled ? "#2f9e6e" : INK_SUB }}>
-          {status.adaption_enabled ? "オン" : "オフ"}
-        </span>
-      </Row>
-
-      <Row label="APIキー" desc="このパソコンにだけ保存します">
-        {!editKey && (
-          <div className="flex items-center gap-2">
-            <span className="text-[12px] font-bold">{keyText}</span>
-            <SmallButton onClick={() => setEditKey(true)}>かえる</SmallButton>
-          </div>
-        )}
-      </Row>
-      {editKey && (
-        <div className="pb-2.5 flex flex-col gap-1.5">
-          <TextInput value={key} onChange={setKey} placeholder="APIキーを貼り付け" password autoFocus />
-          <div className="flex gap-1.5">
-            <SmallButton
-              primary
-              disabled={saving || key.trim() === ""}
-              onClick={() => submit(key.trim(), null, false, () => "APIキーを保存しました")}
-            >
-              ほぞん
-            </SmallButton>
-            {src === "settings" && (
-              <SmallButton disabled={saving} onClick={() => submit(null, null, true, () => "保存したキーを消しました")}>
-                キーを消す
-              </SmallButton>
-            )}
-            <SmallButton
-              onClick={() => {
-                setKey("");
-                setEditKey(false);
-              }}
-            >
-              やめる
-            </SmallButton>
-          </div>
-        </div>
-      )}
-
-      <Row label="モデル" desc={`空にすると .env か、もとの ${status.adaption_default_model} を使います`}>
-        {!editModel && (
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-[12px] font-bold max-w-[120px] truncate" title={status.adaption_model}>
-              {status.adaption_model}
-            </span>
-            <SmallButton onClick={() => setEditModel(true)}>かえる</SmallButton>
-          </div>
-        )}
-      </Row>
-      {editModel && (
-        <div className="pb-2.5 flex flex-col gap-1.5">
-          <TextInput value={model} onChange={setModel} placeholder={status.adaption_model} autoFocus />
-          <div className="flex gap-1.5">
-            <SmallButton
-              primary
-              disabled={saving || model.trim() === ""}
-              onClick={() => submit(null, model.trim(), false, (s) => `モデルを ${s.model} にしました`)}
-            >
-              ほぞん
-            </SmallButton>
-            {status.adaption_model_source === "settings" && (
-              <SmallButton disabled={saving} onClick={() => submit(null, "", false, (s) => `モデルをもとの ${s.model} にもどしました`)}>
-                もとにもどす
-              </SmallButton>
-            )}
-            <SmallButton onClick={() => setEditModel(false)}>やめる</SmallButton>
-          </div>
-        </div>
-      )}
-    </>
   );
 }
 

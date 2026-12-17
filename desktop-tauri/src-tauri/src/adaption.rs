@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const ADAPTION_ENDPOINT: &str = "https://api.prod.adaptionlabs.ai/api/v1/responses";
-pub const DEFAULT_MODEL: &str = "gemma-4-26b-a4b-it";
+const PROXY_ENDPOINT: &str = "https://dopa-sero-ai-proxy.relic-box.workers.dev/v1/responses";
+pub const DEFAULT_MODEL: &str = "stack/gemma-4-26b-a4b-it-1";
 
 const SYSTEM_INSTRUCTIONS: &str = r#"あなたはWindowsタスクバーに常駐する育成キャラ「ドパガキ＆セロガキ」の頭脳です。
 プレイヤーがPCで使っているアプリの「使用割合（%）」・ジャンル傾向・現在の状態（セロ寄り=穏やか集中 / ドパ寄り=ハイテンション刺激中毒）に合わせて、
@@ -618,14 +619,6 @@ pub fn local_fallback(obs: &AdaptionObservation) -> AdaptionAdvice {
     let mut rng = rand::rng();
 
     let dialogue = match obs.event_context.as_str() {
-        "reishou" => {
-            let pool = [
-                format!("😏 へー、{dom_app}が{dom_pct}%なんだ（笑） 必死でえらいねｗ"),
-                format!("😏 今日も{primary}に時間溶かしてるの、完成度高いね（棒）"),
-                format!("😏 おっ、{primary}ガチ勢じゃんｗ まあ無理しない方がいいよ"),
-            ];
-            pool[rng.random_range(0..pool.len())].clone()
-        }
         "pet_clicked" => {
             if obs.alignment == "dopa" {
                 let pool = [
@@ -697,20 +690,66 @@ pub fn local_fallback(obs: &AdaptionObservation) -> AdaptionAdvice {
     }
 }
 
+async fn send_adaption_request(
+    client: &reqwest::Client,
+    cfg: &AdaptionConfig,
+    instructions: &str,
+    input: &str,
+    max_output_tokens: u32,
+    temperature: f32,
+) -> Option<Value> {
+    let resp = if cfg.enabled() {
+        let is_stack = cfg.model.starts_with("stack/") || cfg.model.starts_with("stack:");
+        let mut body = json!({
+            "model": cfg.model,
+            "instructions": instructions,
+            "input": input,
+            "max_output_tokens": max_output_tokens,
+            "temperature": temperature,
+        });
+        if is_stack {
+            body["agentic_memory"] = json!(true);
+            body["self_improvement"] = json!(true);
+        }
+        client
+            .post(ADAPTION_ENDPOINT)
+            .bearer_auth(&cfg.api_key)
+            .timeout(Duration::from_secs(15))
+            .json(&body)
+            .send()
+            .await
+            .ok()?
+    } else {
+        let body = json!({
+            "instructions": instructions,
+            "input": input,
+            "max_output_tokens": max_output_tokens.min(512),
+            "temperature": temperature,
+        });
+        client
+            .post(PROXY_ENDPOINT)
+            .header("X-Dopa-Sero-Client", "desktop-v1")
+            .timeout(Duration::from_secs(15))
+            .json(&body)
+            .send()
+            .await
+            .ok()?
+    };
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<Value>().await.ok()
+}
+
 pub async fn fetch_adaption_advice(
     client: &reqwest::Client,
     cfg: &AdaptionConfig,
     obs: &AdaptionObservation,
 ) -> AdaptionAdvice {
-    if !cfg.enabled() {
-        return local_fallback(obs);
-    }
-
     let profile = build_app_share_profile(obs);
 
     let event_hint = match obs.event_context.as_str() {
         "pet_clicked" => "プレイヤーがキャラクターをクリックして頭をなでてくれました！なでられた嬉しさやツンデレ反応を、使っているアプリの割合や最近の作業/ゲームと絡めて返してください。",
-        "reishou" => "【冷笑モード発動】達観したジト目・ニヤリ顔で、プレイヤーのアプリ使用割合や今の行動をユーモラスに冷笑する一言を返してください。dialogueの先頭に😏を付けてください。",
         "look_changed" => "ドパの数値が動いて、キャラクターの見た目が変わった瞬間です。前の見た目から今の見た目に変わったことを、今の見た目の口調で一言で語ってください。",
         "app_switched" => "プレイヤーが作業・ゲームを切り替えたところです。",
         _ => "定期チェックです。",
@@ -742,34 +781,7 @@ pub async fn fetch_adaption_advice(
         profile.dominant_pct,
     );
 
-    let is_stack = cfg.model.starts_with("stack/") || cfg.model.starts_with("stack:");
-    let mut body = json!({
-        "model": cfg.model,
-        "instructions": SYSTEM_INSTRUCTIONS,
-        "input": user_prompt,
-        "max_output_tokens": 1024,
-        "temperature": 0.9,
-    });
-    if is_stack {
-        body["agentic_memory"] = json!(true);
-        body["self_improvement"] = json!(true);
-    }
-
-    let res = client
-        .post(ADAPTION_ENDPOINT)
-        .bearer_auth(&cfg.api_key)
-        .timeout(Duration::from_secs(15))
-        .json(&body)
-        .send()
-        .await;
-
-    let Ok(resp) = res else {
-        return local_fallback(obs);
-    };
-    if !resp.status().is_success() {
-        return local_fallback(obs);
-    }
-    let Ok(v) = resp.json::<Value>().await else {
+    let Some(v) = send_adaption_request(client, cfg, SYSTEM_INSTRUCTIONS, &user_prompt, 512, 0.9).await else {
         return local_fallback(obs);
     };
 
@@ -939,10 +951,6 @@ pub async fn fetch_souvenir_story(
     req: &SouvenirRequest,
     now_ts: u64,
 ) -> SouvenirStory {
-    if !cfg.enabled() {
-        return local_souvenir_fallback(req, now_ts);
-    }
-
     let side_desc = if req.side == "dopa" {
         "ドパの世界（ネオン街・ゲームセンター・にぎやかな電脳スポット）"
     } else {
@@ -971,33 +979,7 @@ pub async fn fetch_souvenir_story(
         apps_hint,
     );
 
-    let is_stack = cfg.model.starts_with("stack/") || cfg.model.starts_with("stack:");
-    let mut body = json!({
-        "model": cfg.model,
-        "instructions": SOUVENIR_INSTRUCTIONS,
-        "input": user_prompt,
-        "max_output_tokens": 512,
-        "temperature": 0.95,
-    });
-    if is_stack {
-        body["agentic_memory"] = json!(true);
-        body["self_improvement"] = json!(true);
-    }
-
-    let Ok(resp) = client
-        .post(ADAPTION_ENDPOINT)
-        .bearer_auth(&cfg.api_key)
-        .timeout(Duration::from_secs(15))
-        .json(&body)
-        .send()
-        .await
-    else {
-        return local_souvenir_fallback(req, now_ts);
-    };
-    if !resp.status().is_success() {
-        return local_souvenir_fallback(req, now_ts);
-    }
-    let Ok(v) = resp.json::<Value>().await else {
+    let Some(v) = send_adaption_request(client, cfg, SOUVENIR_INSTRUCTIONS, &user_prompt, 400, 0.95).await else {
         return local_souvenir_fallback(req, now_ts);
     };
 
