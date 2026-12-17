@@ -1255,17 +1255,28 @@ fn position_windows(app: &tauri::App) {
             let work = monitor.work_area();
             let scale = monitor.scale_factor();
             let tb_w = (268.0 * scale) as i32;
-            let tb_h = (52.0 * scale) as i32;
+            let tb_h = (46.0 * scale) as i32;
             let margin_x = (20.0 * scale) as i32;
-            let x = work.position.x + work.size.width as i32 - tb_w - margin_x;
-            let y = work.position.y + work.size.height as i32 - tb_h - 4;
-            let _ = tb.set_position(PhysicalPosition::new(x.max(work.position.x), y.max(work.position.y)));
+
+            // Taskbar Hero 方式: Windows タスクバー（Shell_TrayWnd）の座標を直接読んで、
+            // タスクバーの中（右側のトレイ・時計の少し左）にピタッと乗せる
+            let (tx, ty) = if let Some((l, top, r, bottom)) = win32::get_taskbar_rect() {
+                let tray_reserve = (280.0 * scale) as i32;
+                let x = (r - tb_w - tray_reserve).max(l + (16.0 * scale) as i32);
+                let y = top + ((bottom - top) - tb_h) / 2;
+                (x, y)
+            } else {
+                let x = work.position.x + work.size.width as i32 - tb_w - margin_x;
+                let y = work.position.y + work.size.height as i32 - tb_h - 4;
+                (x.max(work.position.x), y.max(work.position.y))
+            };
+            let _ = tb.set_position(PhysicalPosition::new(tx, ty));
 
             if let Some(main_win) = app.get_webview_window("main") {
                 let mw = (760.0 * scale) as i32;
                 let mh = (470.0 * scale) as i32;
                 let mx = work.position.x + work.size.width as i32 - mw - margin_x;
-                let my = y - mh - (12.0 * scale) as i32;
+                let my = work.position.y + work.size.height as i32 - mh - (12.0 * scale) as i32;
                 let _ = main_win.set_position(PhysicalPosition::new(
                     mx.max(work.position.x + 8),
                     my.max(work.position.y + 8),
@@ -1432,8 +1443,8 @@ pub fn run() {
                     return;
                 }
             }
-            // ペットと吹き出しは自分で画面の中に収まるように動くので、ここでは押し戻さない
-            if win.label() == "pet" || win.label() == "bubble" {
+            // ペット・吹き出し・タスクバーミニバーはタスクバー領域にも置けるよう work_area 押し戻しの対象外
+            if win.label() == "pet" || win.label() == "bubble" || win.label() == "taskbar" {
                 return;
             }
             if let tauri::WindowEvent::Moved(_) = event {
@@ -1445,11 +1456,31 @@ pub fn run() {
             position_windows(app);
             // ミニバーは最初は隠してある（tauri.conf.json）。飼っていて、設定でオンのときだけ出す
             // （オフにしているのに一瞬だけ見えることがないように）
-            if adopted && rt_setup.inner.lock().unwrap().state.show_taskbar {
-                if let Some(tb) = app.get_webview_window("taskbar") {
+            if let Some(tb) = app.get_webview_window("taskbar") {
+                if let Ok(hwnd) = tb.hwnd() {
+                    win32::apply_taskbar_overlay_style(hwnd.0 as isize);
+                }
+                if adopted && rt_setup.inner.lock().unwrap().state.show_taskbar {
                     let _ = tb.show();
+                    if let Ok(hwnd) = tb.hwnd() {
+                        win32::raise_above_taskbar(hwnd.0 as isize);
+                    }
                 }
             }
+            // Taskbar Hero 方式: Windows 11 のタスクバーより常に前面を維持する軽量ループ (250ms)
+            let app_tb = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if let Some(tb) = app_tb.get_webview_window("taskbar") {
+                        if tb.is_visible().unwrap_or(false) {
+                            if let Ok(hwnd) = tb.hwnd() {
+                                win32::raise_above_taskbar(hwnd.0 as isize);
+                            }
+                        }
+                    }
+                }
+            });
             if !adopted {
                 // 初回の確認画面：ミニバーは隠し、メインの画面を前に出して「飼いますか？」を見せる
                 if let Some(tb) = app.get_webview_window("taskbar") {

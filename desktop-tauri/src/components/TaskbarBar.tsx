@@ -95,8 +95,8 @@ export function TaskbarBar() {
       title="クリックで部屋を開く・しまう / ドラッグで動かす"
       className="group w-full h-full cursor-pointer"
     >
-      <GlassBox g={g} radius={17} style={{ width: "100%", height: "100%" }}>
-        <div className="absolute overflow-hidden" style={{ left: 6, top: 4, width: PEEK_W, height: PEEK_H, borderRadius: 12, background: WALL[look] }}>
+      <GlassBox g={g} radius={15} style={{ width: "100%", height: "100%" }}>
+        <div className="absolute overflow-hidden" style={{ left: 6, top: 1, width: PEEK_W, height: PEEK_H, borderRadius: 11, background: WALL[look] }}>
           {/* 絵の下にしく層（まどの外、びんの中身）。小さい部屋の絵のその場所はすけている */}
           <div className="absolute" style={{ left: 18, top: 6, width: 42, height: 22, background: SKY[look] }} />
           {status && (

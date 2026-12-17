@@ -28,7 +28,7 @@
         "title": "ドパガキ＆セロガキ タスクバー",
         "url": "index.html?view=taskbar",
         "width": 268,
-        "height": 52,
+        "height": 46,
         "resizable": false,
         "decorations": false,
         "transparent": true,
