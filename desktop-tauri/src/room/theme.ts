@@ -67,6 +67,8 @@ export const ROOM_IMG = {
   room: "/art/room/room.png",
   /** ドアが開いた絵（部屋に重ねる。おでかけ中） */
   doorOpen: "/art/room/door_open.png",
+  /** クローゼットが開いた絵（部屋に重ねる。きがえ中） */
+  closetOpen: "/art/room/closet_open.png",
   /** タスクバーの小さい部屋（256x44） */
   peek: "/art/room/peek.png",
   peekDoor: "/art/room/peek_door.png",

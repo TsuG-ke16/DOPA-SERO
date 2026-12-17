@@ -794,98 +794,16 @@ function OpenDoorOutside({ look }: { look: LookId }) {
   );
 }
 
-/** きがえ選択中に開くクローゼット（ロッカー）のドット絵オーバーレイ */
+/** きがえ選択中に開くクローゼット（ロッカー）のピクセルアートオーバーレイ */
 function OpenClosetOverlay() {
   return (
-    <div
-      className="absolute pointer-events-none"
-      style={{ left: 4, top: 56, width: 172, height: 272 }}
-    >
-      {/* クローゼット本体の中身 (x=16..164 に合わせる → relative left=12, width=148) */}
-      <div
-        className="absolute overflow-hidden"
-        style={{
-          left: 12,
-          top: 0,
-          width: 148,
-          height: 268,
-          background: "linear-gradient(180deg, #3b2620 0%, #52352c 55%, #3a241e 100%)",
-          boxShadow: "inset 0 0 0 4px #1d1630",
-        }}
-      >
-        <svg width="148" height="268" viewBox="0 0 37 67" shapeRendering="crispEdges" className="w-full h-full">
-          {/* 上の棚板 */}
-          <rect x="1" y="13" width="35" height="2" fill="#c78a57" />
-          <rect x="1" y="15" width="35" height="1" fill="#1d1630" />
-          {/* 棚の上のたたんだ服と小物箱 */}
-          <rect x="4" y="8" width="9" height="5" fill="#f472b6" />
-          <rect x="4" y="10" width="9" height="1" fill="#fbcfe8" />
-          <rect x="15" y="9" width="8" height="4" fill="#34d399" />
-          <rect x="25" y="6" width="8" height="7" fill="#60a5fa" />
-          <rect x="25" y="8" width="8" height="1" fill="#dbeafe" />
-
-          {/* ハンガーポール */}
-          <rect x="2" y="21" width="33" height="2" fill="#cbd5e1" />
-          <rect x="2" y="23" width="33" height="1" fill="#475569" />
-
-          {/* 掛かっている服 4着 */}
-          {/* 1: ピンクパーカー */}
-          <rect x="6" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="3" y="25" width="7" height="17" fill="#ec4899" />
-          <rect x="4" y="26" width="5" height="14" fill="#f472b6" />
-          {/* 2: ミントTシャツ */}
-          <rect x="14" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="11" y="25" width="7" height="15" fill="#10b981" />
-          <rect x="12" y="26" width="5" height="12" fill="#34d399" />
-          {/* 3: ラベンダー上着 */}
-          <rect x="22" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="19" y="25" width="7" height="19" fill="#6366f1" />
-          <rect x="20" y="26" width="5" height="16" fill="#818cf8" />
-          {/* 4: クリームシャツ */}
-          <rect x="30" y="23" width="1" height="2" fill="#e2e8f0" />
-          <rect x="27" y="25" width="7" height="16" fill="#f59e0b" />
-          <rect x="28" y="26" width="5" height="13" fill="#fbbf24" />
-
-          {/* 下の棚と靴 */}
-          <rect x="1" y="54" width="35" height="2" fill="#c78a57" />
-          <rect x="1" y="56" width="35" height="1" fill="#1d1630" />
-          <rect x="5" y="58" width="7" height="5" fill="#f43f5e" />
-          <rect x="5" y="62" width="8" height="2" fill="#ffffff" />
-          <rect x="17" y="58" width="7" height="5" fill="#0ea5e9" />
-          <rect x="17" y="62" width="8" height="2" fill="#ffffff" />
-        </svg>
-      </div>
-
-      {/* 左に開いた扉 */}
-      <div
-        className="absolute"
-        style={{
-          left: 0,
-          top: 0,
-          width: 16,
-          height: 268,
-          background: "linear-gradient(90deg, #cf915d, #f0c393)",
-          boxShadow: "inset 0 0 0 4px #1d1630",
-        }}
-      >
-        <div className="absolute" style={{ left: 4, top: 118, width: 4, height: 14, background: "#facc15" }} />
-      </div>
-
-      {/* 右に開いた扉 */}
-      <div
-        className="absolute"
-        style={{
-          right: 0,
-          top: 0,
-          width: 16,
-          height: 268,
-          background: "linear-gradient(90deg, #f0c393, #cf915d)",
-          boxShadow: "inset 0 0 0 4px #1d1630",
-        }}
-      >
-        <div className="absolute" style={{ right: 4, top: 118, width: 4, height: 14, background: "#facc15" }} />
-      </div>
-    </div>
+    <img
+      src={ROOM_IMG.closetOpen}
+      alt=""
+      draggable={false}
+      className="pixelated absolute left-0 top-0 pointer-events-none"
+      style={{ width: ROOM_W, height: ROOM_H }}
+    />
   );
 }
 
