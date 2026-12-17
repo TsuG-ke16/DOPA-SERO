@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Heart } from "lucide-react";
 import { fetchStatus, sendAction } from "./api";
 import type { ItemSummary, LookId, PetStatus } from "./types";
 import { AdoptScreen } from "./components/AdoptScreen";
@@ -230,6 +231,80 @@ function Room({
   const line = useRoomLine(status, look);
   const [going, setGoing] = useState(false);
 
+  // マウスカーソルの方を向いて眺める + 多彩なモーション（なでられ喜び・伸び・きょろきょろ・ぴょんっ）
+  const [facing, setFacing] = useState<1 | -1>(1);
+  const [gazeTilt, setGazeTilt] = useState(0);
+  const [gazeStretch, setGazeStretch] = useState(1);
+  const [roomMotion, setRoomMotion] = useState<"idle" | "happy" | "stretch" | "sway" | "hop">("idle");
+  const [hearts, setHearts] = useState<{ id: number; dx: number }[]>([]);
+  const motionTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (away) return;
+    const tricks: ("stretch" | "sway" | "hop")[] = ["stretch", "sway", "hop"];
+    const id = window.setInterval(() => {
+      setRoomMotion((cur) => {
+        if (cur !== "idle") return cur;
+        const pick = tricks[Math.floor(Math.random() * tricks.length)];
+        if (motionTimerRef.current) window.clearTimeout(motionTimerRef.current);
+        motionTimerRef.current = window.setTimeout(() => setRoomMotion("idle"), 1400);
+        return pick;
+      });
+    }, 5500);
+    return () => {
+      window.clearInterval(id);
+      if (motionTimerRef.current) window.clearTimeout(motionTimerRef.current);
+    };
+  }, [away]);
+
+  const handleRoomMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (away) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    // こどもの中心 (left: 384 + 64 = 448, top: 236 + 64 = 300)
+    const dx = mx - 448;
+    const dy = my - 300;
+    if (dx < -12) setFacing(-1);
+    else if (dx > 12) setFacing(1);
+    // マウス方向へさりげなく首を傾げる（上の方を見ていれば少し伸びる）
+    const tilt = Math.max(-7, Math.min(7, (dx / 240) * 6));
+    setGazeTilt(tilt);
+    setGazeStretch(dy < -50 ? 1.04 : 1);
+  };
+
+  const handleRoomMouseLeave = () => {
+    setGazeTilt(0);
+    setGazeStretch(1);
+  };
+
+  const handleKidClick = () => {
+    setRoomMotion("happy");
+    if (motionTimerRef.current) window.clearTimeout(motionTimerRef.current);
+    motionTimerRef.current = window.setTimeout(() => setRoomMotion("idle"), 650);
+    const baseId = Date.now();
+    const burst = [
+      { id: baseId, dx: -16 },
+      { id: baseId + 1, dx: 18 },
+    ];
+    setHearts((prev) => [...prev.slice(-4), ...burst]);
+    window.setTimeout(() => {
+      setHearts((prev) => prev.filter((h) => h.id !== baseId && h.id !== baseId + 1));
+    }, 900);
+    onKid();
+  };
+
+  const motionClass =
+    roomMotion === "happy"
+      ? "animate-pet-happy"
+      : roomMotion === "stretch"
+        ? "animate-pet-stretch"
+        : roomMotion === "sway"
+          ? "animate-pet-sway"
+          : roomMotion === "hop"
+            ? "animate-pet-mini-hop"
+            : "animate-pet-idle-soft";
+
   // おでかけはセロ側の見た目ならセロ、それ以外（まんなか・ドパ側）はドパのポイントを使う
   const side: "dopa" | "sero" = isSeroSide(look) ? "sero" : "dopa";
   const sideLabel = side === "dopa" ? "ドパ" : "セロ";
@@ -252,7 +327,12 @@ function Room({
   };
 
   return (
-    <div className="absolute left-0 top-0" style={{ width: ROOM_W, height: ROOM_H }}>
+    <div
+      className="absolute left-0 top-0"
+      style={{ width: ROOM_W, height: ROOM_H }}
+      onMouseMove={handleRoomMouseMove}
+      onMouseLeave={handleRoomMouseLeave}
+    >
       {/* 部屋の絵の下にしく層（まどの外、モニターの画面、びんの中身）。部屋の絵のその場所はすけている */}
       <div className="absolute" style={{ left: 212, top: 44, width: 140, height: 108, background: SKY[look] }} />
       <div className="absolute" style={{ left: 512, top: 168, width: 84, height: 56, background: screenBg, boxShadow: screenGlow }} />
@@ -327,12 +407,32 @@ function Room({
         <>
           <button
             type="button"
-            onClick={onKid}
+            onClick={handleKidClick}
             title="なでる"
             className="absolute cursor-pointer bg-transparent border-0 p-0"
             style={{ left: 384, top: 236, width: 128, height: 128 }}
           >
-            <PetSprite lookId={look} frame={bob} worn={status.worn} alt="この子" className="w-full h-full" />
+            <div className={`w-full h-full ${motionClass}`}>
+              <PetSprite
+                lookId={look}
+                frame={bob}
+                worn={status.worn}
+                alt="この子"
+                className="w-full h-full"
+                style={{
+                  transform: `rotate(${gazeTilt.toFixed(1)}deg) scaleY(${gazeStretch}) scaleX(${facing})`,
+                  transformOrigin: "50% 100%",
+                  transition: "transform 160ms ease-out",
+                }}
+              />
+            </div>
+            {hearts.map((h) => (
+              <Heart
+                key={h.id}
+                className="animate-heart-pop absolute top-4 left-1/2 w-5 h-5 text-pink-400 fill-pink-400 pointer-events-none"
+                style={{ marginLeft: h.dx }}
+              />
+            ))}
           </button>
           {line && (
             <div

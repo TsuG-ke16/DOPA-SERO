@@ -44,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-use crate::pet_sim::{Act, Ground, Pet, Rect, Tuning, Win, World};
+use crate::pet_sim::{Act, Ground, Mode, Pet, Rect, Tuning, Win, World};
 use crate::AppRuntime;
 
 /// ペットの大きさ（論理ピクセル）。tauri.conf.json の "pet" ウィンドウと同じ値にする
@@ -131,7 +131,9 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
     let mut last = Instant::now();
     let mut last_pos = (i32::MIN, i32::MIN);
     let mut last_size = 0u32;
-    let mut last_view: (String, i32, Option<&'static str>) = (String::new(), 0, None);
+    let mut last_view: (String, i32, Option<&'static str>, Option<&'static str>) =
+        (String::new(), 0, None, None);
+    let mut prev_mode = Mode::Fall;
     let mut view_sent_at = Instant::now();
     let mut tuning = Tuning::default();
     let mut tuning_at = Instant::now() - Duration::from_secs(10);
@@ -355,6 +357,49 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
         p.step(dt, &world, &tuning);
         windows_cache = world.windows;
 
+        // ── マウス追従＆眺める動き ──
+        let mut gaze: Option<&'static str> = None;
+        if drag.is_none() && act_name.is_none() && tuning.can_move {
+            let (mx, my) = cursor_pos();
+            let px = p.x + p.w / 2.0;
+            let py = p.y + p.h / 2.0;
+            let dx = mx as f64 - px;
+            let dy = my as f64 - py;
+            let dist = dx.hypot(dy);
+
+            if matches!(p.mode, Mode::Idle | Mode::Sit) {
+                if dx.abs() > 14.0 * scale && dx.abs() < 440.0 * scale && dy.abs() < 360.0 * scale {
+                    p.facing = if dx > 0.0 { 1 } else { -1 };
+                    if dy < -36.0 * scale {
+                        gaze = Some("up");
+                    } else if dist < 180.0 * scale {
+                        gaze = Some("near");
+                    }
+                }
+            } else if p.mode == Mode::Walk {
+                // 歩き始めた瞬間、マウスが程よい距離にあればマウス方向へ寄っていく
+                if prev_mode != Mode::Walk
+                    && dx.abs() > 95.0 * scale
+                    && dx.abs() < 540.0 * scale
+                    && dy.abs() < 300.0 * scale
+                {
+                    p.facing = if dx > 0.0 { 1 } else { -1 };
+                } else if dx.abs() < 68.0 * scale
+                    && dy.abs() < 220.0 * scale
+                    && (dx * p.facing as f64) > 0.0
+                {
+                    // マウスの近くまで来たら立ち止まって見上げる
+                    p.start_idle(2.4);
+                    if dy < -30.0 * scale {
+                        gaze = Some("up");
+                    } else {
+                        gaze = Some("near");
+                    }
+                }
+            }
+        }
+        prev_mode = p.mode;
+
         // ── ログ：ウィンドウに乗った・降りたとき ──
         let ground_id = match p.ground {
             Some(Ground::Window { id, .. }) => Some(id),
@@ -405,12 +450,12 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
         }
 
         // ── 見た目が変わったとき（と、念のため2秒に1回）React に知らせる ──
-        let view = (p.mode.as_str().to_string(), p.facing, view_act(p, act_name));
+        let view = (p.mode.as_str().to_string(), p.facing, view_act(p, act_name), gaze);
         if view != last_view || now.duration_since(view_sent_at) >= Duration::from_secs(2) {
             let _ = app.emit_to(
                 "pet",
                 "desktop-pet",
-                json!({ "mode": view.0, "facing": view.1, "act": view.2 }),
+                json!({ "mode": view.0, "facing": view.1, "act": view.2, "gaze": view.3 }),
             );
             last_view = view;
             view_sent_at = now;

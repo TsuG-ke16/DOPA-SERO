@@ -768,7 +768,7 @@ impl Pet {
         Some(world.windows[i].id)
     }
 
-    fn start_idle(&mut self, secs: f64) {
+    pub fn start_idle(&mut self, secs: f64) {
         self.mode = Mode::Idle;
         self.timer = secs;
     }

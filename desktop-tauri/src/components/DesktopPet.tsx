@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Backpack } from "lucide-react";
@@ -30,7 +30,11 @@ interface PetView {
    *   breathe = いっしょに深呼吸
    */
   act?: "flail" | "lie" | "bounce" | "breathe" | null;
+  /** マウスカーソルを眺めているとき（"up" = 見上げ / "near" = 近くを見ている） */
+  gaze?: "up" | "near" | null;
 }
+
+type IdleTrick = "none" | "stretch" | "sway" | "hop";
 
 /** じたばたは速く手足を動かして見せたいので、画像もこの間隔で切り替える */
 const FLAIL_FRAME_MS = 90;
@@ -50,6 +54,9 @@ export function DesktopPet() {
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [view, setView] = useState<PetView>({ mode: "fall", facing: 1 });
   const [frame, setFrame] = useState(0);
+  const [landing, setLanding] = useState(false);
+  const [idleTrick, setIdleTrick] = useState<IdleTrick>("none");
+  const prevModeRef = useRef<PetView["mode"]>("fall");
 
   // 育成の状態（どのキャラになっているか）はミニバーと同じく API から読む
   useEffect(() => {
@@ -79,6 +86,32 @@ export function DesktopPet() {
     return () => clearInterval(id);
   }, [view.mode, status?.alignment, act]);
 
+  // 落下から着地した瞬間に「ぽよんっ」とバウンドさせる
+  useEffect(() => {
+    const prev = prevModeRef.current;
+    prevModeRef.current = view.mode;
+    if (prev === "fall" && view.mode !== "fall" && view.mode !== "dragged") {
+      setLanding(true);
+      const t = setTimeout(() => setLanding(false), 360);
+      return () => clearTimeout(t);
+    }
+  }, [view.mode]);
+
+  // 待機中・おすわり中にときどき「伸び・きょろきょろ・ぴょんっ」のミニモーションを出す
+  useEffect(() => {
+    if (view.mode !== "idle" && view.mode !== "sit") {
+      setIdleTrick("none");
+      return;
+    }
+    const tricks: IdleTrick[] = ["stretch", "sway", "hop"];
+    const id = setInterval(() => {
+      const pick = tricks[Math.floor(Math.random() * tricks.length)];
+      setIdleTrick(pick);
+      setTimeout(() => setIdleTrick("none"), 1400);
+    }, 5200);
+    return () => clearInterval(id);
+  }, [view.mode]);
+
   if (!status) return null;
 
   const flip = view.facing < 0 ? "scaleX(-1)" : "";
@@ -89,6 +122,12 @@ export function DesktopPet() {
   if (view.mode === "dragged") pose += ` rotate(${frame === 0 ? -10 : 10}deg)`; // じたばた
   // つかまれている・落ちているときは、そっちの見た目を優先する（ドパる・セロるの見た目は重ねない）
   const free = view.mode !== "dragged" && view.mode !== "fall";
+  // マウスを見上げているときは少し上へ傾けて伸びる
+  if (free && !act && view.gaze === "up") {
+    pose += ` rotate(${-view.facing * 5}deg) scaleY(1.04)`;
+  } else if (free && !act && view.gaze === "near") {
+    pose += ` rotate(${view.facing * 4}deg)`;
+  }
   // 寝そべりは「まんなか」を軸に横へ倒す。下（足元）を軸にすると、ウィンドウの外へはみ出すため
   let origin = "50% 100%";
   if (free && act === "flail") {
@@ -98,6 +137,24 @@ export function DesktopPet() {
     const dir = view.facing < 0 ? -1 : 1;
     pose = `translateY(20%) rotate(${90 * dir}deg)`;
     origin = "50% 50%";
+  }
+
+  let motionClass = "";
+  if (free && act === "breathe") {
+    motionClass = "animate-pet-breathe";
+  } else if (landing) {
+    motionClass = "animate-pet-land";
+  } else if (free && !act && view.mode === "walk") {
+    motionClass = status.alignment === "dopa" ? "animate-pet-waddle-fast" : "animate-pet-waddle";
+  } else if (free && !act && (view.mode === "idle" || view.mode === "sit")) {
+    motionClass =
+      idleTrick === "stretch"
+        ? "animate-pet-stretch"
+        : idleTrick === "sway"
+          ? "animate-pet-sway"
+          : idleTrick === "hop"
+            ? "animate-pet-mini-hop"
+            : "animate-pet-idle-soft";
   }
 
   return (
@@ -114,8 +171,8 @@ export function DesktopPet() {
         invoke("toggle_main_window").catch(() => {});
       }}
     >
-      {/* 深呼吸のふくらみは CSS アニメーションにまかせる。img の transform とぶつからないように外側の箱にかける */}
-      <div className={`w-full h-full ${free && act === "breathe" ? "animate-pet-breathe" : ""}`}>
+      {/* 動きのモーションは外側の箱にかけて img の向き・傾きと両立させる */}
+      <div className={`w-full h-full ${motionClass}`}>
         {status.explore ? (
           // 探検中は出かけているので、るすの札だけ置いておく
           <div className="w-full h-full flex flex-col items-center justify-end pb-1 text-slate-100" title="たんけん中">
