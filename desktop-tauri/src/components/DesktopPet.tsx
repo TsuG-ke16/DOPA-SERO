@@ -188,6 +188,7 @@ export function DesktopPet() {
             lookId={status.look_id}
             frame={frame}
             worn={status.worn}
+            customSkins={status.custom_skins}
             alt={status.name}
             small
             className="w-full h-full"

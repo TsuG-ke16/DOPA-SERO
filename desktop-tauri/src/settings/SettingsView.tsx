@@ -605,6 +605,34 @@ function AppRows({
           }}
         />
       </Row>
+      <Row
+        label="カスタムスキン（ローカルPNG）"
+        desc={`本体 ${status.custom_skins?.look_count ?? 0}件 / アイテム ${status.custom_skins?.item_count ?? 0}件（透過PNGを入れるだけ）`}
+      >
+        <div className="flex items-center gap-2">
+          <SmallButton
+            onClick={() =>
+              invoke<string>("open_skins_folder")
+                .then(() => say("スキンフォルダを開きました"))
+                .catch(() => fail("フォルダを開けませんでした"))
+            }
+          >
+            フォルダを開く
+          </SmallButton>
+          <Switch
+            on={status.custom_skins?.enabled ?? true}
+            label="カスタムスキンを有効にする"
+            onChange={(on) => {
+              invoke<boolean>("set_custom_skins_enabled", { enabled: on })
+                .then(() => {
+                  say(on ? "カスタムスキンをオンにしました" : "標準スキンに戻しました");
+                  onSaved();
+                })
+                .catch(() => fail("切り替えに失敗しました"));
+            }}
+          />
+        </div>
+      </Row>
       <Row label="バージョン" desc={updateText || undefined}>
         <div className="flex items-center gap-2">
           <span className="text-[12px] font-bold">v{u?.current_version ?? "?"}</span>

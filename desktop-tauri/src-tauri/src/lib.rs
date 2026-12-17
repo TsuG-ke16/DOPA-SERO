@@ -8,6 +8,7 @@ mod local_api;
 mod look;
 mod mischief;
 mod pet_sim;
+mod skins;
 mod state;
 mod updater;
 mod win32;
@@ -59,6 +60,17 @@ pub struct RuntimeInner {
     pub prev_look_name: String,
     pub last_adaption_ts: Instant,
     pub update_info: UpdateInfo,
+    pub focus: FocusSession,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct FocusSession {
+    pub active: bool,
+    pub paused: bool,
+    pub total_sec: u64,
+    pub remaining_sec: u64,
+    pub reward_pt: u64,
+    pub distracted: bool,
 }
 
 /// いまの UNIX 秒（探検の帰る時刻に使う。アプリを閉じても続くように、起動からの秒数ではなくこちら）
@@ -134,6 +146,7 @@ impl AppRuntime {
                 prev_look_name: String::new(),
                 last_adaption_ts: Instant::now() - Duration::from_secs(60),
                 update_info: UpdateInfo::default(),
+                focus: FocusSession::default(),
             }),
             settings_dir: RwLock::new(data_dir.clone()),
             data_dir,
@@ -143,6 +156,10 @@ impl AppRuntime {
             started_at: Instant::now(),
             desktop_pet_shown: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    pub fn current_settings_dir(&self) -> PathBuf {
+        self.settings_dir.read().unwrap().clone()
     }
 
     /// 起動してからの秒数（ドパる・セロるの時計）。ロックを取らないので、どこからでも呼べる
@@ -264,7 +281,7 @@ impl AppRuntime {
             })
             .collect();
         // きせかえのアイテム。持っていないもののなまえも見せる（何が拾えるか分かるように）
-        let items: Vec<Value> = ITEMS
+        let mut items: Vec<Value> = ITEMS
             .iter()
             .map(|it| {
                 json!({
@@ -277,6 +294,30 @@ impl AppRuntime {
                 })
             })
             .collect();
+        let settings_dir = self.current_settings_dir();
+        let scanned_skins = skins::scan_skins(&settings_dir);
+        let skins_enabled = g.state.custom_skins_enabled;
+        if skins_enabled {
+            for ci in &scanned_skins.items {
+                items.push(json!({
+                    "id": ci.id,
+                    "name": ci.name,
+                    "slot": ci.slot,
+                    "side": "custom",
+                    "rare": false,
+                    "owned": true,
+                    "custom": true,
+                    "file": ci.file,
+                }));
+            }
+        }
+        let custom_skins = json!({
+            "enabled": skins_enabled,
+            "dir": skins::skins_dir(&settings_dir).to_string_lossy().to_string(),
+            "looks": if skins_enabled { scanned_skins.looks.clone() } else { std::collections::HashMap::new() },
+            "look_count": scanned_skins.looks.len(),
+            "item_count": scanned_skins.items.len(),
+        });
         let explore = g.state.trip.as_ref().map(|t| {
             json!({
                 "side": t.side,
@@ -337,6 +378,14 @@ impl AppRuntime {
             "talk_level": g.state.talk_level,
             "show_taskbar": g.state.show_taskbar,
             "desktop_pet_shown": self.desktop_pet_shown.load(std::sync::atomic::Ordering::SeqCst),
+            "custom_skins": custom_skins,
+            "focus": g.focus,
+            "report": {
+                "today_sero_sec": g.state.today_sero_sec as u64,
+                "today_dopa_sec": g.state.today_dopa_sec as u64,
+                "week": g.state.get_week_report(),
+                "apps": g.state.get_app_report(8),
+            },
             "mischief": g.mischief.status_json(
                 &g.state.mischief,
                 g.state.frenemy_enabled,
@@ -476,11 +525,79 @@ impl AppRuntime {
                     Err(e) => json!({"ok": false, "error": e}),
                 }
             }
+            "focus_start" => {
+                let mins = data
+                    .get("minutes")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(25)
+                    .clamp(1, 120);
+                let mut g = self.inner.lock().unwrap();
+                g.focus = FocusSession {
+                    active: true,
+                    paused: false,
+                    total_sec: mins * 60,
+                    remaining_sec: mins * 60,
+                    reward_pt: mins,
+                    distracted: false,
+                };
+                say(
+                    &mut g,
+                    format!("{mins}分いっしょに集中しよ！となりで見守ってるね"),
+                    "#10B981".into(),
+                );
+                json!({"ok": true})
+            }
+            "focus_toggle_pause" => {
+                let mut g = self.inner.lock().unwrap();
+                if g.focus.active {
+                    g.focus.paused = !g.focus.paused;
+                    let msg = if g.focus.paused {
+                        "ちょっとひとやすみ…"
+                    } else {
+                        "集中さいかい！がんばろ〜"
+                    };
+                    say(&mut g, msg.into(), "#10B981".into());
+                }
+                json!({"ok": true})
+            }
+            "focus_stop" => {
+                let mut g = self.inner.lock().unwrap();
+                g.focus = FocusSession::default();
+                say(&mut g, "集中タイマーを止めたよ。またいつでもね！".into(), "#64748B".into());
+                json!({"ok": true})
+            }
+            "set_app_override" => {
+                let app_name = data.get("app").and_then(|x| x.as_str()).unwrap_or("").trim();
+                let category = data.get("category").and_then(|x| x.as_str()).unwrap_or("");
+                if app_name.is_empty() || !matches!(category, "sero" | "neutral" | "dopa") {
+                    return json!({"ok": false, "error": "invalid_override"});
+                }
+                let mut g = self.inner.lock().unwrap();
+                g.state.app_overrides.insert(app_name.to_string(), category.to_string());
+                let p = g.save_path.clone();
+                g.state.save(&p);
+                json!({"ok": true})
+            }
             "wear_item" => {
                 let id = data.get("item_id").and_then(|x| x.as_str()).unwrap_or("");
-                let res = {
+                let res: Result<String, String> = if id.starts_with("custom:") {
+                    let scanned = skins::scan_skins(&self.current_settings_dir());
+                    if let Some(ci) = scanned.items.iter().find(|it| it.id == id) {
+                        let mut g = self.inner.lock().unwrap();
+                        if ci.slot == "head" {
+                            g.state.worn_head = Some(ci.id.clone());
+                        } else {
+                            g.state.worn_face = Some(ci.id.clone());
+                        }
+                        let p = g.save_path.clone();
+                        g.state.save(&p);
+                        Ok(ci.name.clone())
+                    } else {
+                        Err("そのカスタムスキンが見つかりません".into())
+                    }
+                } else {
                     let mut g = self.inner.lock().unwrap();
-                    let r = g.state.wear(id).map(|it| it.name);
+                    let r = g.state.wear(id).map(|it| it.name.to_string()).map_err(|e| e.to_string());
                     if r.is_ok() {
                         let p = g.save_path.clone();
                         g.state.save(&p);
@@ -489,7 +606,7 @@ impl AppRuntime {
                 };
                 match res {
                     Ok(name) => {
-                        let line = self.look_line("dressup", name).unwrap_or_else(|| format!("{name}、にあう？"));
+                        let line = self.look_line("dressup", &name).unwrap_or_else(|| format!("{name}、にあう？"));
                         self.set_dialogue(line, None);
                         json!({"ok": true})
                     }
@@ -727,7 +844,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
         }
 
         let info = get_active_window_info();
-        let res = classify_window(&info);
+        let mut res = classify_window(&info);
 
         let mut trigger_adapt: Option<(&'static str, bool)> = None;
         let look_change: Option<LookChange>;
@@ -739,7 +856,36 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
             if g.paused || !g.state.adopted {
                 continue;
             }
+            g.state.apply_app_override(&mut res);
             g.last_result = res.clone();
+
+            // 集中タイマーの進行（15/25/50分）
+            if g.focus.active && !g.focus.paused {
+                let dec = dt.round().max(1.0) as u64;
+                g.focus.remaining_sec = g.focus.remaining_sec.saturating_sub(dec);
+                let is_dopa_now = res.activity == "dopa";
+                if is_dopa_now && !g.focus.distracted {
+                    say(
+                        &mut g,
+                        "集中中だよ〜！ドパ系アプリ開いちゃった…（しょんぼり）".into(),
+                        "#EC4899".into(),
+                    );
+                }
+                g.focus.distracted = is_dopa_now;
+                if g.focus.remaining_sec == 0 {
+                    let reward = g.focus.reward_pt;
+                    g.focus = FocusSession::default();
+                    g.state.sero_points += (reward as f64) * 60.0;
+                    g.state.dopa_level = (g.state.dopa_level - 8.0).clamp(0.0, 100.0);
+                    let p = g.save_path.clone();
+                    g.state.save(&p);
+                    say(
+                        &mut g,
+                        format!("集中おつかれさま！セロ +{reward}pt ごほうびだよ！"),
+                        "#10B981".into(),
+                    );
+                }
+            }
 
             let new_label = if !res.process_name.is_empty() {
                 PetState::extract_safe_app_label(&res.process_name, &res.reason)
@@ -1365,6 +1511,23 @@ fn schedule_post_drag_clamp(win: &tauri::Window) {
     });
 }
 
+#[tauri::command]
+fn open_skins_folder(runtime: tauri::State<'_, Arc<AppRuntime>>) -> Result<String, String> {
+    skins::open_skins_folder(&runtime.current_settings_dir())
+}
+
+#[tauri::command]
+fn set_custom_skins_enabled(
+    runtime: tauri::State<'_, Arc<AppRuntime>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let mut g = runtime.inner.lock().unwrap();
+    g.state.custom_skins_enabled = enabled;
+    let p = g.save_path.clone();
+    g.state.save(&p);
+    Ok(enabled)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = AppRuntime::new();
@@ -1405,7 +1568,9 @@ pub fn run() {
             get_autostart,
             set_autostart,
             reset_growth,
-            apply_update
+            apply_update,
+            open_skins_folder,
+            set_custom_skins_enabled
         ])
         .on_window_event(|win, event| {
             // 確認画面（まだ飼っていない）のときに main が閉じられたら、アプリごと終わる。

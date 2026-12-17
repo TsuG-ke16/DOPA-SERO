@@ -10,11 +10,12 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Heart } from "lucide-react";
+import { BarChart3, Clock, Heart } from "lucide-react";
 import { fetchStatus, sendAction } from "./api";
 import type { ItemSummary, LookId, PetStatus } from "./types";
 import { AdoptScreen } from "./components/AdoptScreen";
 import { DebugPanel } from "./components/DebugPanel";
+import { FocusReportModal } from "./components/FocusReportModal";
 import { PetSprite } from "./pet/PetSprite";
 import { GlassBox, useLookClock } from "./room/Glass";
 import {
@@ -51,6 +52,7 @@ const LINE_MS = 9000;
 export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [closetOpen, setClosetOpen] = useState(false);
+  const [panelMode, setPanelMode] = useState<"focus" | "report" | null>(null);
   const [debugOpen, setDebugOpen] = useState(false);
   /** 部屋の下に少しだけ出すお知らせ（出かけられなかったときなど） */
   const [note, setNote] = useState<string | null>(null);
@@ -142,9 +144,30 @@ export default function App() {
           </div>
           <div className="flex items-center gap-1.5">
             {status && !needsAdopt && (
-              <RoundButton onClick={openSettings} title="せってい" dot={!!status.update_info?.available}>
-                <GearIcon />
-              </RoundButton>
+              <>
+                <RoundButton
+                  onClick={() => {
+                    setClosetOpen(false);
+                    setPanelMode((m) => (m === "focus" ? null : "focus"));
+                  }}
+                  title="いっしょに集中（YouTubeブロック）"
+                  dot={!!status.focus?.active}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                </RoundButton>
+                <RoundButton
+                  onClick={() => {
+                    setClosetOpen(false);
+                    setPanelMode((m) => (m === "report" ? null : "report"));
+                  }}
+                  title="きろく（1週間レポート＆アプリ分類）"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                </RoundButton>
+                <RoundButton onClick={openSettings} title="せってい" dot={!!status.update_info?.available}>
+                  <GearIcon />
+                </RoundButton>
+              </>
             )}
             <RoundButton onClick={closeWindow} title="とじる">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
@@ -184,6 +207,18 @@ export default function App() {
 
           {status && !needsAdopt && closetOpen && (
             <Closet status={status} look={look} bob={bob} onClose={() => setClosetOpen(false)} onRefresh={refresh} onNote={setNote} />
+          )}
+
+          {status && !needsAdopt && panelMode && (
+            <FocusReportModal
+              mode={panelMode}
+              status={status}
+              look={look}
+              bob={bob}
+              onChangeMode={setPanelMode}
+              onClose={() => setPanelMode(null)}
+              onRefresh={refresh}
+            />
           )}
 
           {/* お知らせ（ひとやすみ中はずっと出しておく） */}
@@ -439,6 +474,7 @@ function Room({
                 lookId={look}
                 frame={bob}
                 worn={status.worn}
+                customSkins={status.custom_skins}
                 alt="この子"
                 className="w-full h-full"
                 style={{
@@ -863,7 +899,7 @@ function Closet({
               className="shrink-0 flex items-center justify-center"
               style={{ width: 96, height: 96, borderRadius: 16, background: "rgba(255, 255, 255, 0.7)" }}
             >
-              <PetSprite lookId={look} frame={bob} worn={status.worn} alt="" className="w-24 h-24" />
+              <PetSprite lookId={look} frame={bob} worn={status.worn} customSkins={status.custom_skins} alt="" className="w-24 h-24" />
             </div>
             <div className="grid gap-1.5" style={{ gridTemplateColumns: "repeat(4, 50px)" }}>
               {status.items.map((it) => (

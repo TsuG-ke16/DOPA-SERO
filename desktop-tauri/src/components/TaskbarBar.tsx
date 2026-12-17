@@ -110,7 +110,7 @@ export function TaskbarBar() {
           <div className="absolute inset-0" style={{ background: tintMul, mixBlendMode: "multiply" }} />
           {tintAdd !== "none" && <div className="absolute inset-0" style={{ background: tintAdd, mixBlendMode: "screen" }} />}
           {status && !away && !status.desktop_pet_shown && (
-            <PetSprite lookId={look} frame={bob} worn={status.worn} alt="" className="absolute" style={{ left: 140, top: 3, width: 40, height: 40 }} />
+            <PetSprite lookId={look} frame={bob} worn={status.worn} customSkins={status.custom_skins} alt="" className="absolute" style={{ left: 140, top: 3, width: 40, height: 40 }} />
           )}
           {/* 上のつや */}
           <div className="absolute left-0 right-0 top-0 pointer-events-none" style={{ height: 14, background: "linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0))" }} />

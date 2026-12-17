@@ -182,6 +182,86 @@ function triggerScrollOrRecommend(fromDebug = false) {
   return true;
 }
 
+let focusOverlayEl = null;
+let focusTimerTextEl = null;
+
+function formatMmSs(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function updateFocusBlock(focus) {
+  const shouldBlock = Boolean(focus && focus.active && !focus.paused);
+  if (!shouldBlock) {
+    if (focusOverlayEl) {
+      focusOverlayEl.remove();
+      focusOverlayEl = null;
+      focusTimerTextEl = null;
+    }
+    return;
+  }
+
+  // 再生中の YouTube 動画を一時停止する
+  document.querySelectorAll("video").forEach((v) => {
+    try {
+      if (!v.paused) v.pause();
+    } catch (_e) {}
+  });
+
+  const rem = formatMmSs(focus.remaining_sec);
+  if (!focusOverlayEl && document.body) {
+    const ov = document.createElement("div");
+    ov.id = "sero-focus-block-overlay";
+    ov.style.cssText =
+      "position:fixed;inset:0;z-index:2147483646;display:flex;align-items:center;justify-content:center;" +
+      "background:rgba(15, 38, 34, 0.88);backdrop-filter:blur(14px);font-family:system-ui,-apple-system,sans-serif;";
+
+    const card = document.createElement("div");
+    card.style.cssText =
+      "background:#f0fdf7;color:#134e4a;border:2px solid #34d399;border-radius:24px;padding:28px 34px;" +
+      "max-width:420px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,0.45);";
+
+    const img = document.createElement("img");
+    img.src = chrome.runtime.getURL("art/kid/sero.png");
+    img.alt = "";
+    img.style.cssText = "width:88px;height:88px;image-rendering:pixelated;margin:0 auto 10px;display:block;";
+
+    const title = document.createElement("div");
+    title.textContent = "いまは「いっしょに集中」タイム！";
+    title.style.cssText = "font-size:19px;font-weight:800;margin-bottom:6px;color:#065f46;";
+
+    const desc = document.createElement("div");
+    desc.textContent = "セロガキが YouTube をブロックして見守っているよ。終わったらセロポイントがもらえます！";
+    desc.style.cssText = "font-size:13px;line-height:1.6;color:#0f766e;margin-bottom:14px;";
+
+    const timer = document.createElement("div");
+    timer.textContent = `のこり ${rem}`;
+    timer.style.cssText =
+      "font-size:32px;font-weight:900;letter-spacing:0.05em;color:#047857;margin-bottom:18px;";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "作業にもどる（前のページへ）";
+    btn.style.cssText =
+      "background:#0f766e;color:#fff;border:none;border-radius:999px;padding:10px 22px;" +
+      "font-size:13px;font-weight:700;cursor:pointer;";
+    btn.addEventListener("click", () => {
+      if (window.history.length > 1) window.history.back();
+      else window.location.href = "about:blank";
+    });
+
+    card.append(img, title, desc, timer, btn);
+    ov.appendChild(card);
+    document.body.appendChild(ov);
+    focusOverlayEl = ov;
+    focusTimerTextEl = timer;
+  } else if (focusTimerTextEl) {
+    focusTimerTextEl.textContent = `のこり ${rem}`;
+  }
+}
+
 function applyState({ rainbow, hyper }) {
   const root = document.documentElement;
   if (rainbow) {
@@ -205,6 +285,7 @@ async function poll() {
       const d = resp.data;
       isDopa = d.alignment === "dopa";
       isHyper = d.look_id === "dopa_max" || d.form_id === "final_dopa";
+      updateFocusBlock(d.focus);
 
       // Handle explicit debug command from desktop app
       if (d.yt_command && typeof d.yt_command.id === "number") {
