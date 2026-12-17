@@ -214,6 +214,7 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
                 let _ = win.hide();
                 shown = false;
                 ctl.shown.store(false, Ordering::SeqCst);
+                runtime.desktop_pet_shown.store(false, Ordering::SeqCst);
             }
             // ペットが隠れているときは吹き出しも隠す
             if bubble_shown {
@@ -426,6 +427,7 @@ fn run_loop(app: AppHandle, ctl: Arc<DesktopPetCtl>, runtime: Arc<AppRuntime>) {
             show_without_focus(&win);
             shown = true;
             ctl.shown.store(true, Ordering::SeqCst);
+            runtime.desktop_pet_shown.store(true, Ordering::SeqCst);
         }
 
         // ── 吹き出し：ペットの真上に置く（ペットが動いたら一緒に動く）──

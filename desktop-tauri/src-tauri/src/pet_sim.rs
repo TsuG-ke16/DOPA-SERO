@@ -479,6 +479,7 @@ impl Pet {
 
     /// 空中：重力で落ちて、床かウィンドウのふちに着地する
     fn step_fall(&mut self, dt: f64, world: &World, t: &Tuning) {
+        let prev_x = self.x;
         let prev_feet = self.feet();
         self.vy = (self.vy + GRAVITY * t.scale * dt).min(MAX_FALL_SPEED * t.scale);
         self.x += self.vx * dt;
@@ -493,6 +494,11 @@ impl Pet {
         } else if self.x > max_x {
             self.x = max_x;
             self.vx = -self.vx * 0.5;
+        }
+
+        // 落下中・横投げ中にウィンドウの側面へぶつかったらはね返る（上向きジャンプ中はすり抜ける）
+        if self.vy > -120.0 * t.scale {
+            self.collide_window_sides(prev_x, world, t, true);
         }
 
         // 下向きに動いているときだけ着地を調べる（跳び上がる途中はすり抜ける）
@@ -569,7 +575,11 @@ impl Pet {
         // 今の動きを続ける
         self.timer -= dt;
         if self.mode == Mode::Walk {
+            let prev_x = self.x;
             self.x += self.facing as f64 * WALK_SPEED * t.speed_mult * t.scale * dt;
+            if self.collide_window_sides(prev_x, world, t, false) && self.mode == Mode::Fall {
+                return;
+            }
             self.check_edges(world, t);
             if self.mode == Mode::Fall {
                 return;
@@ -580,6 +590,72 @@ impl Pet {
         if self.timer <= 0.0 {
             self.choose_next(world, t);
         }
+    }
+
+    /// ウィンドウの側面（左右の壁）との当たり判定。
+    /// 横からぶつかったとき：
+    /// - 落下/投げ中 (falling = true): 側面で跳ね返る
+    /// - 歩行中 (falling = false): 乗れるウィンドウならマリオ風に飛び乗るか、引き返す
+    fn collide_window_sides(&mut self, prev_x: f64, world: &World, t: &Tuning, falling: bool) -> bool {
+        let current_id = match self.ground {
+            Some(Ground::Window { id, .. }) => Some(id),
+            _ => None,
+        };
+        let margin = 8.0 * t.scale;
+        let body_top = self.y + margin;
+        let body_bottom = self.feet() - margin;
+        if body_bottom <= body_top {
+            return false;
+        }
+        let eps = 2.0 * t.scale;
+
+        for (i, w) in world.windows.iter().enumerate() {
+            if Some(w.id) == current_id {
+                continue;
+            }
+            let w_top = w.rect.top as f64;
+            let w_bottom = w.rect.bottom as f64;
+            if body_bottom <= w_top || body_top >= w_bottom {
+                continue;
+            }
+            let w_left = w.rect.left as f64;
+            let w_right = w.rect.right as f64;
+
+            // 右へ動いてウィンドウの左壁に当たった
+            let hit_left = prev_x + self.w <= w_left + eps && self.x + self.w > w_left;
+            // 左へ動いてウィンドウの右壁に当たった
+            let hit_right = prev_x >= w_right - eps && self.x < w_right;
+
+            if hit_left || hit_right {
+                if hit_left {
+                    self.x = w_left - self.w;
+                } else {
+                    self.x = w_right;
+                }
+
+                if falling {
+                    let speed = self.vx.abs() * 0.55;
+                    self.vx = if hit_left { -speed } else { speed };
+                    self.facing = if hit_left { -1 } else { 1 };
+                } else {
+                    // 歩いて壁に当たった：上へ乗れるならマリオ風に壁ジャンプで飛び乗ることも
+                    let rise = self.feet() - w_top;
+                    if rise > 0.0
+                        && rise <= MAX_JUMP_HEIGHT * t.scale
+                        && self.rng.chance(0.55)
+                        && self.landing_x(world, i).is_some()
+                    {
+                        if let Some(tx) = self.landing_x(world, i) {
+                            self.jump_to(tx, w_top, t);
+                            return true;
+                        }
+                    }
+                    self.facing = if hit_left { -1 } else { 1 };
+                }
+                return true;
+            }
+        }
+        false
     }
 
     /// 歩いていて、足場のはしに来たときの処理

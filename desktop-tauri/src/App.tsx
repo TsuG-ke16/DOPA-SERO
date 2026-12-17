@@ -399,6 +399,32 @@ function Room({
             すぐ帰ってくるよ
           </div>
         </div>
+      ) : status.desktop_pet_shown ? (
+        <div
+          className="absolute text-center rounded-2xl py-2.5 px-3"
+          style={{
+            left: 348,
+            top: 244,
+            width: 200,
+            background: "rgba(255, 255, 255, 0.88)",
+            boxShadow: "0 4px 12px rgba(36, 28, 58, 0.14)",
+            fontFamily: FONT_DOT,
+          }}
+        >
+          <div className="text-[14px]">デスクトップでおさんぽ中…</div>
+          <button
+            type="button"
+            onClick={() => {
+              invoke("set_desktop_pet", { enabled: false })
+                .then(() => onRefresh())
+                .catch(() => {});
+            }}
+            className="mt-1.5 px-3 py-1 rounded-full text-[11px] font-bold cursor-pointer transition hover:opacity-85"
+            style={{ background: "#241c3a", color: "#fff", fontFamily: FONT_UI }}
+          >
+            部屋によびもどす
+          </button>
+        </div>
       ) : (
         <>
           <button

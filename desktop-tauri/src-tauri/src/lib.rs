@@ -94,6 +94,8 @@ pub struct AppRuntime {
     /// アプリを起動した時刻。ドパる・セロるの時間（クールダウンなど）はここからの秒数で数える。
     /// inner の外に置いて、ロックを取らずに読めるようにしている
     pub started_at: Instant,
+    /// デスクトップペットが今デスクトップに出ているか（出ている間は部屋・タスクバーから隠す）
+    pub desktop_pet_shown: std::sync::atomic::AtomicBool,
 }
 
 impl AppRuntime {
@@ -139,6 +141,7 @@ impl AppRuntime {
             http_client: reqwest::Client::new(),
             last_event_ts: Mutex::new(Instant::now() - Duration::from_secs(5)),
             started_at: Instant::now(),
+            desktop_pet_shown: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -333,6 +336,7 @@ impl AppRuntime {
             "pet_name": g.state.pet_name,
             "talk_level": g.state.talk_level,
             "show_taskbar": g.state.show_taskbar,
+            "desktop_pet_shown": self.desktop_pet_shown.load(std::sync::atomic::Ordering::SeqCst),
             "mischief": g.mischief.status_json(
                 &g.state.mischief,
                 g.state.frenemy_enabled,
