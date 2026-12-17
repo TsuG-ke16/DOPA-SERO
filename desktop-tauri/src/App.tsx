@@ -38,7 +38,6 @@ import {
   PLAIN_GLASS,
   ROOM_IMG,
   ROOM_LINE,
-  SKY,
   WALL,
   asLook,
   bulbLight,
@@ -218,6 +217,7 @@ export default function App() {
               a={a}
               bob={bob}
               closetOpen={closetOpen}
+              focusOpen={panelMode === "focus"}
               onKid={handleKid}
               onCloset={() => setClosetOpen(true)}
               onFocus={() => setPanelMode("focus")}
@@ -277,6 +277,7 @@ function Room({
   a,
   bob,
   closetOpen,
+  focusOpen,
   onKid,
   onCloset,
   onFocus,
@@ -290,6 +291,7 @@ function Room({
   a: number;
   bob: number;
   closetOpen: boolean;
+  focusOpen: boolean;
   onKid: () => void;
   onCloset: () => void;
   onFocus: () => void;
@@ -326,7 +328,6 @@ function Room({
       } catch {
         // ignore
       }
-      onNote(next ? "カーテンをしめたよ" : "カーテンをあけたよ");
       return next;
     });
   };
@@ -438,14 +439,21 @@ function Room({
         <WindowSkyOverlay phase={phase} />
       </div>
       <div
-        className="absolute flex flex-col items-center justify-center"
+        className="absolute flex flex-col items-center justify-center transition-all duration-300"
         style={{
           left: 512,
           top: 168,
           width: 84,
           height: 56,
-          background: status.focus?.active ? "#0b2e26" : screenBg,
-          boxShadow: status.focus?.active ? "0 0 12px rgba(16, 185, 129, 0.72)" : screenGlow,
+          background: status.focus?.active
+            ? "#0b2e26"
+            : focusOpen
+              ? "linear-gradient(135deg, #34d399 0%, #a7f3d0 55%, #ecfdf5 100%)"
+              : screenBg,
+          boxShadow:
+            status.focus?.active || focusOpen
+              ? "0 0 22px 4px rgba(52, 211, 153, 0.85), inset 0 0 12px rgba(255, 255, 255, 0.45)"
+              : screenGlow,
         }}
       >
         {status.focus?.active && (
@@ -466,6 +474,18 @@ function Room({
           </>
         )}
       </div>
+      {(focusOpen || status.focus?.active) && (
+        <div
+          className="absolute pointer-events-none"
+          style={{
+            left: 482,
+            top: 146,
+            width: 144,
+            height: 108,
+            background: "radial-gradient(circle, rgba(110, 231, 183, 0.34) 0%, rgba(16, 185, 129, 0) 70%)",
+          }}
+        />
+      )}
       <Jar x={524} value={status.dopa_pt} fill={dj} />
       <Jar x={572} value={status.sero_pt} fill={sj} />
 
@@ -479,7 +499,7 @@ function Room({
           style={{ width: ROOM_W, height: ROOM_H }}
         />
       )}
-      {away && <OpenDoorOutside look={look} />}
+      {away && <OpenDoorOutside phase={phase} />}
       {closetOpen && <OpenClosetOverlay />}
 
       {/* 案A：ドパ寄り・セロ寄りごとの部屋内装小物 */}
@@ -542,19 +562,14 @@ function Room({
         </Tag>
       </Hotspot>
 
-      {/* 窓・カーテン（クリックで開閉） */}
-      <Hotspot
-        left={188}
-        top={30}
-        width={186}
-        height={128}
-        title={curtainClosed ? "カーテンをあける" : "カーテンをしめる"}
+      {/* 窓・カーテン（クリックで開閉。ホバー文字は出さない） */}
+      <button
+        type="button"
         onClick={toggleCurtain}
-      >
-        <Tag top={52} maxWidth={136}>
-          {curtainClosed ? "カーテンをあける" : "カーテンをしめる"}
-        </Tag>
-      </Hotspot>
+        aria-label={curtainClosed ? "カーテンをあける" : "カーテンをしめる"}
+        className="absolute bg-transparent border-0 p-0 cursor-pointer"
+        style={{ left: 188, top: 30, width: 186, height: 128 }}
+      />
 
       {/* 棚の上の本（クリックできろく） */}
       <Hotspot left={460} top={42} width={60} height={70} title="きろく" onClick={onReport}>
@@ -737,13 +752,18 @@ function Room({
   );
 }
 
-/** 外出中に開いたドアから外の景色（空・雲/星・丘・小道）を見せる */
-function OpenDoorOutside({ look }: { look: LookId }) {
-  const isNight = look === "dopa_max";
-  const hillBack = isNight ? "#2a1b54" : look === "dopa" ? "#7cd9a8" : "#6ecf95";
-  const hillFront = isNight ? "#3a256e" : look === "dopa" ? "#56c78d" : "#4db87d";
-  const pathColor = isNight ? "#7c5cf5" : "#f3dfba";
-  const beamColor = isNight ? "rgba(167, 139, 250, 0.28)" : "rgba(255, 241, 178, 0.42)";
+/** 外出中に開いたドアから今の時間帯に合わせた外の景色（空・雲/夕日/月星・丘・小道）を見せる */
+function OpenDoorOutside({ phase }: { phase: TimePhase }) {
+  const isNight = phase === "night" || phase === "late_night";
+  const isEvening = phase === "evening";
+  const hillBack = isNight ? "#1f1d4a" : isEvening ? "#8e5a7a" : "#6ecf95";
+  const hillFront = isNight ? "#2a275e" : isEvening ? "#6e4868" : "#4db87d";
+  const pathColor = isNight ? "#52588c" : isEvening ? "#e0a98d" : "#f3dfba";
+  const beamColor = isNight
+    ? "rgba(165, 180, 252, 0.22)"
+    : isEvening
+      ? "rgba(255, 184, 122, 0.36)"
+      : "rgba(255, 241, 178, 0.42)";
 
   return (
     <div className="absolute inset-0 pointer-events-none">
@@ -767,7 +787,7 @@ function OpenDoorOutside({ look }: { look: LookId }) {
             top: 12,
             width: 88,
             height: 288,
-            background: SKY[look],
+            background: TIME_SKY[phase],
             boxShadow: "inset 0 0 0 4px #1d1630",
           }}
         >
@@ -775,16 +795,24 @@ function OpenDoorOutside({ look }: { look: LookId }) {
             {isNight ? (
               <>
                 {/* 夜の三日月と星 */}
-                <rect x="13" y="6" width="4" height="4" fill="#ffe14d" />
-                <rect x="15" y="6" width="2" height="3" fill="#1b1240" />
+                <rect x="13" y="6" width="4" height="4" fill="#fef08a" />
+                <rect x="15" y="6" width="2" height="3" fill="#141b40" />
                 <rect x="6" y="10" width="1" height="1" fill="#ffffff" />
-                <rect x="18" y="15" width="1" height="1" fill="#23c8ff" />
-                <rect x="9" y="18" width="1" height="1" fill="#ff7ab6" />
+                <rect x="18" y="15" width="1" height="1" fill="#bae6fd" />
+                <rect x="9" y="18" width="1" height="1" fill="#fef08a" />
                 <rect x="14" y="23" width="1" height="1" fill="#ffffff" />
+              </>
+            ) : isEvening ? (
+              <>
+                {/* 夕方の沈む太陽と夕焼け雲 */}
+                <rect x="12" y="24" width="5" height="5" fill="#ffe082" />
+                <rect x="13" y="23" width="3" height="7" fill="#fff0b3" />
+                <rect x="4" y="14" width="7" height="2" fill="#ffb8a2" opacity="0.88" />
+                <rect x="11" y="19" width="7" height="2" fill="#ff9ea8" opacity="0.85" />
               </>
             ) : (
               <>
-                {/* 昼の太陽とピクセル雲 */}
+                {/* 朝・昼の太陽とピクセル雲 */}
                 <rect x="14" y="6" width="4" height="4" fill="#ffe14d" />
                 <rect x="13" y="7" width="6" height="2" fill="#ffe14d" />
                 <rect x="15" y="5" width="2" height="6" fill="#ffe14d" />
@@ -799,8 +827,8 @@ function OpenDoorOutside({ look }: { look: LookId }) {
             <rect x="3" y="45" width="16" height="3" fill={hillBack} />
             {/* 小さなピクセルの木 */}
             <rect x="15" y="41" width="2" height="6" fill="#7c4d32" />
-            <rect x="13" y="36" width="6" height="5" fill={isNight ? "#4f46e5" : "#2fa866"} />
-            <rect x="14" y="34" width="4" height="2" fill={isNight ? "#6366f1" : "#3ec27a"} />
+            <rect x="13" y="36" width="6" height="5" fill={isNight ? "#3730a3" : isEvening ? "#6b4f6e" : "#2fa866"} />
+            <rect x="14" y="34" width="4" height="2" fill={isNight ? "#4f46e5" : isEvening ? "#8a5c7e" : "#3ec27a"} />
             {/* 手前の草地 */}
             <rect x="0" y="54" width="22" height="18" fill={hillFront} />
             {/* 外へ続く小道 */}
