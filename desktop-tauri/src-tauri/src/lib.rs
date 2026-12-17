@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 mod adaption;
+mod autostart;
 mod desktop_pet;
 mod explore;
 mod local_api;
@@ -30,7 +31,10 @@ use crate::mischief::{
 };
 use crate::explore::{EXPLORE_COST_PT, EXPLORE_TRIP_SEC, ITEMS};
 use crate::look::LOOKS;
-use crate::state::{classify_window, resolve_data_dir, Classification, LookChange, PetState, TripResult, REASON_OWN_WINDOW};
+use crate::state::{
+    classify_window, clean_pet_name, resolve_data_dir, Classification, LookChange, PetState, TripResult, REASON_OWN_WINDOW,
+    TALK_LEVELS,
+};
 use crate::updater::{check_latest_release, download_and_install, UpdateInfo};
 use crate::win32::{get_active_window_info, is_browser_process};
 
@@ -326,6 +330,9 @@ impl AppRuntime {
             "adaption_key_source": adaption_key_source,
             "adaption_key_hint": adaption_key_hint,
             "adopted": g.state.adopted,
+            "pet_name": g.state.pet_name,
+            "talk_level": g.state.talk_level,
+            "show_taskbar": g.state.show_taskbar,
             "mischief": g.mischief.status_json(
                 &g.state.mischief,
                 g.state.frenemy_enabled,
@@ -665,6 +672,15 @@ impl AppRuntime {
     }
 }
 
+/// ふだんのひとことを出す間隔（監視ループの回数。1回 = 2秒）。設定の「しゃべる量」で変わる
+fn talk_ticks(level: &str) -> u32 {
+    match level {
+        "less" => 20,
+        "more" => 4,
+        _ => 8,
+    }
+}
+
 async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>) {
     let mut last_poll = Instant::now();
     let mut last_save = Instant::now();
@@ -772,7 +788,7 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 // 探検中は画面にいないので、ふだんのひとことは言わない
             } else if app_switched && (res.activity == "sero" || res.activity == "dopa") {
                 trigger_adapt = Some(("app_switched", false));
-            } else if dialogue_ticks >= 8 {
+            } else if dialogue_ticks >= talk_ticks(&g.state.talk_level) {
                 dialogue_ticks = 0;
                 if let Some(line) = g.state.pick_dialogue(&res.activity, &current_app) {
                     say(&mut g, line, look.accent_color.to_string());
@@ -784,7 +800,8 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 g.state.save(&p);
                 last_save = now;
                 let mut rng = rand::rng();
-                if trigger_adapt.is_none() && g.state.trip.is_none() {
+                // しゃべる量が「少なめ」のときは、定期のひとこと（Adaption）は出さない
+                if trigger_adapt.is_none() && g.state.trip.is_none() && g.state.talk_level != "less" {
                     let ctx = if res.activity == "dopa" && rng.random::<f64>() < 0.35 {
                         "reishou"
                     } else {
@@ -958,8 +975,11 @@ fn adopt_pet(
         g.state.save(&p);
     }
     ctl.enabled.store(true, SeqCst);
-    if let Some(tb) = app.get_webview_window("taskbar") {
-        let _ = tb.show();
+    let show_taskbar = runtime.inner.lock().unwrap().state.show_taskbar;
+    if show_taskbar {
+        if let Some(tb) = app.get_webview_window("taskbar") {
+            let _ = tb.show();
+        }
     }
     // set_dialogue は中でロックを取るので、上のブロックでロックを外してから呼ぶ
     runtime.set_dialogue("……コトッ（よろしくね、と言っている気がする）".into(), None);
@@ -999,8 +1019,10 @@ fn debug_reset_adoption(
 fn save_mischief_settings(runtime: tauri::State<'_, Arc<AppRuntime>>, settings: Value) -> Result<Value, String> {
     let current = runtime.inner.lock().unwrap().state.mischief.clone();
     let (enabled, new_settings) = parse_settings_input(&settings, &current)?;
-    // ファイルが本当にあるかは、ロックを持たずに確かめる（ディスクを読むので少し時間がかかることがある）
-    if let Some(game) = &new_settings.game {
+    // ファイルが本当にあるかは、ロックを持たずに確かめる（ディスクを読むので少し時間がかかることがある）。
+    // 前と同じゲームのままのとき（スイッチ1つだけ変えたときなど）は確かめない。
+    // あとでファイルが動いていても、ほかの設定が保存できなくならないように
+    if let Some(game) = new_settings.game.as_ref().filter(|g| current.game.as_ref() != Some(*g)) {
         if is_windows_abs_path(&game.target) && !Path::new(&game.target).exists() {
             return Err("その場所にファイルが見つかりません。場所をもう一度確かめてね".into());
         }
@@ -1105,6 +1127,87 @@ fn debug_mischief(
 
 /// adaption_settings.json の置き場所。Windows では %APPDATA%\com.dopasero.pet（identifier）。
 /// 取れない・作れないときは今まで通り data_dir（exe の隣）にする
+/// 設定の別ウィンドウを開く（部屋の歯車ボタン）。JS: invoke("open_settings_window")
+#[tauri::command]
+fn open_settings_window(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+/// 設定の「この子」「アプリ」の保存。JS: invoke("save_app_settings", { settings })
+/// settings = { pet_name?, talk_level?, show_taskbar? }（書いたものだけ変える）
+/// 戻り値は { pet_name, talk_level, show_taskbar }
+#[tauri::command]
+fn save_app_settings(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, Arc<AppRuntime>>,
+    settings: Value,
+) -> Result<Value, String> {
+    // 先に全部たしかめてから変える（途中でまちがいが見つかったときに、半分だけ変わらないように）
+    let pet_name = match settings.get("pet_name") {
+        Some(v) => Some(clean_pet_name(v.as_str().ok_or("なまえは文字で入れてください")?)),
+        None => None,
+    };
+    let talk_level = match settings.get("talk_level") {
+        Some(v) => {
+            let lv = v.as_str().unwrap_or("");
+            if !TALK_LEVELS.contains(&lv) {
+                return Err("しゃべる量は 少なめ・ふつう・多め から選んでください".into());
+            }
+            Some(lv.to_string())
+        }
+        None => None,
+    };
+    let show = match settings.get("show_taskbar") {
+        Some(v) => Some(v.as_bool().ok_or("タスクバーの設定はオンかオフで入れてください")?),
+        None => None,
+    };
+    let (show_taskbar, adopted, out) = {
+        let mut g = runtime.inner.lock().unwrap();
+        if let Some(n) = pet_name {
+            g.state.pet_name = n;
+        }
+        if let Some(lv) = talk_level {
+            g.state.talk_level = lv;
+        }
+        if let Some(b) = show {
+            g.state.show_taskbar = b;
+        }
+        let p = g.save_path.clone();
+        g.state.save(&p);
+        let out = json!({
+            "pet_name": g.state.pet_name,
+            "talk_level": g.state.talk_level,
+            "show_taskbar": g.state.show_taskbar,
+        });
+        (g.state.show_taskbar, g.state.adopted, out)
+    };
+    // 小さい部屋（ミニバー）の出し入れ。飼う前（確認画面）は出さない
+    if let Some(tb) = app.get_webview_window("taskbar") {
+        if show_taskbar && adopted {
+            let _ = tb.show();
+        } else {
+            let _ = tb.hide();
+        }
+    }
+    Ok(out)
+}
+
+/// 「パソコンを起動したら開く」がオンか。JS: invoke("get_autostart")
+#[tauri::command]
+fn get_autostart() -> bool {
+    autostart::is_enabled()
+}
+
+/// 「パソコンを起動したら開く」を切りかえる。JS: invoke("set_autostart", { enabled })
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    autostart::set_enabled(enabled)
+}
+
 fn resolve_settings_dir(app: &tauri::App, fallback: &Path) -> PathBuf {
     match app.path().app_data_dir() {
         Ok(dir) if std::fs::create_dir_all(&dir).is_ok() => dir,
@@ -1192,7 +1295,11 @@ pub fn run() {
             save_mischief_settings,
             get_mischief_game,
             bubble_answer,
-            debug_mischief
+            debug_mischief,
+            open_settings_window,
+            save_app_settings,
+            get_autostart,
+            set_autostart
         ])
         .on_window_event(|win, event| {
             // 確認画面（まだ飼っていない）のときに main が閉じられたら、アプリごと終わる。
@@ -1213,6 +1320,14 @@ pub fn run() {
                     return;
                 }
             }
+            // 設定ウィンドウは閉じても消さずに隠す（歯車でまた開けるように）
+            if win.label() == "settings" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = win.hide();
+                    return;
+                }
+            }
             // ペットと吹き出しは自分で画面の中に収まるように動くので、ここでは押し戻さない
             if win.label() == "pet" || win.label() == "bubble" {
                 return;
@@ -1223,6 +1338,12 @@ pub fn run() {
         })
         .setup(move |app| {
             position_windows(app);
+            // 設定で「タスクバーに小さい部屋を出す」をオフにしていたら、ミニバーは出さない
+            if !rt_setup.inner.lock().unwrap().state.show_taskbar {
+                if let Some(tb) = app.get_webview_window("taskbar") {
+                    let _ = tb.hide();
+                }
+            }
             if !adopted {
                 // 初回の確認画面：ミニバーは隠し、メインの画面を前に出して「飼いますか？」を見せる
                 if let Some(tb) = app.get_webview_window("taskbar") {

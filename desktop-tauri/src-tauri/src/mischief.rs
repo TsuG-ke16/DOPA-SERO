@@ -348,6 +348,9 @@ pub fn parse_settings_input(v: &Value, current: &MischiefSettings) -> Result<(bo
                 Some(validate_game(name, target)?)
             }
         }
+        // "game" が書いていないときは、今のゲームをそのまま使う（スイッチ1つだけ変えるときに消えないように）。
+        // null を書いたときは登録解除
+        None => current.game.clone(),
         _ => None,
     };
     Ok((enabled, MischiefSettings { frequency: frequency.to_string(), kinds, game }))
@@ -1862,6 +1865,12 @@ mod tests {
         let (_, s2) = parse_settings_input(&v, &s).unwrap();
         assert!(s2.game.is_none());
         assert_eq!(s2.kinds, s.kinds, "kinds が無ければそのまま");
+        // "game" を書かなければ今のゲームのまま。null なら登録解除
+        let v = json!({"enabled": true, "frequency": "calm"});
+        let (_, s3) = parse_settings_input(&v, &s).unwrap();
+        assert_eq!(s3.game.as_ref().unwrap().name, "マイクラ");
+        let v = json!({"enabled": true, "frequency": "calm", "game": null});
+        assert!(parse_settings_input(&v, &s).unwrap().1.game.is_none());
         // ゲームが変ならエラー
         let v = json!({"enabled": true, "frequency": "calm", "game": {"name": "a", "target": "C:\\x.bat"}});
         assert!(parse_settings_input(&v, &s).is_err());

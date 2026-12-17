@@ -5,6 +5,7 @@ import App from "./App";
 import { TaskbarBar } from "./components/TaskbarBar";
 import { DesktopPet } from "./components/DesktopPet";
 import { SpeechBubble } from "./components/SpeechBubble";
+import { SettingsView } from "./settings/SettingsView";
 
 const params = new URLSearchParams(window.location.search);
 const view = params.get("view");
@@ -19,6 +20,9 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     ) : view === "bubble" ? (
       // キャラの頭の上に出す吹き出し（ドパる・セロるの予告やボタン）
       <SpeechBubble />
+    ) : view === "settings" ? (
+      // 設定のウィンドウ（部屋の歯車から開く）
+      <SettingsView />
     ) : (
       <App />
     )}

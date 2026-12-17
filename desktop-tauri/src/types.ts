@@ -118,6 +118,21 @@ export interface PetStatus {
   /** いまデスクトップに出している吹き出し（無ければ null） */
   bubble: Bubble | null;
   update_info?: UpdateInfo;
+  /** この子の名前（空なら「この子」と呼ぶ） */
+  pet_name: string;
+  /** しゃべる量（少なめ / ふつう / 多め） */
+  talk_level: TalkLevel;
+  /** タスクバーの上に小さい部屋を出すか */
+  show_taskbar: boolean;
+}
+
+export type TalkLevel = "less" | "normal" | "more";
+
+/** save_app_settings の戻り値 */
+export interface AppSettings {
+  pet_name: string;
+  talk_level: TalkLevel;
+  show_taskbar: boolean;
 }
 
 /** ドパる・セロるの種類 id（Rust の mischief.rs と同じ文字列） */

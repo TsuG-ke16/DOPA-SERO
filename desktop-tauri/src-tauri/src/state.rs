@@ -192,6 +192,12 @@ pub struct PetState {
     pub worn_face: Option<String>,
     /// 探検に出かけている最中なら、その中身
     pub trip: Option<Trip>,
+    /// この子のなまえ（空なら「この子」と呼ぶ）
+    pub pet_name: String,
+    /// しゃべる量 "less"（少なめ）| "normal"（ふつう）| "more"（多め）
+    pub talk_level: String,
+    /// タスクバーの上に小さい部屋（ミニバー）を出すか
+    pub show_taskbar: bool,
 }
 
 impl Default for PetState {
@@ -220,8 +226,26 @@ impl Default for PetState {
             worn_head: None,
             worn_face: None,
             trip: None,
+            pet_name: String::new(),
+            talk_level: "normal".into(),
+            show_taskbar: true,
         }
     }
+}
+
+/// なまえの長さの上限（文字数）。部屋の見出しや吹き出しに収まる長さ
+pub const PET_NAME_MAX: usize = 12;
+pub const TALK_LEVELS: &[&str] = &["less", "normal", "more"];
+
+/// なまえをととのえる：前後の空白と改行・制御文字を取り、長すぎるところは切る
+pub fn clean_pet_name(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(PET_NAME_MAX)
+        .collect()
 }
 
 /// 見た目が変わったときの知らせ（lib.rs がセリフを出すのに使う）
@@ -269,9 +293,12 @@ impl PetState {
         }
         self.unlocked_forms = kept;
         self.mark_seen();
-        // 知らないアイテム・同じアイテムの重なりは捨てる
+        // 前のバージョンのアイテム id は新しい id に読みかえる。知らないアイテム・同じアイテムの重なりは捨てる
+        let upgrade = |id: String| explore::legacy_item_id(&id).map(str::to_string).unwrap_or(id);
+        self.worn_head = self.worn_head.take().map(upgrade);
+        self.worn_face = self.worn_face.take().map(upgrade);
         let mut seen: Vec<String> = Vec::new();
-        for id in self.items_owned.drain(..) {
+        for id in self.items_owned.drain(..).map(upgrade) {
             if explore::find_item(&id).is_some() && !seen.contains(&id) {
                 seen.push(id);
             }
@@ -284,6 +311,10 @@ impl PetState {
             if !ok {
                 *self.worn_mut(slot) = None;
             }
+        }
+        self.pet_name = clean_pet_name(&self.pet_name);
+        if !TALK_LEVELS.contains(&self.talk_level.as_str()) {
+            self.talk_level = "normal".into();
         }
         if self.trip.as_ref().is_some_and(|t| t.side != "dopa" && t.side != "sero") {
             self.trip = None;
@@ -565,16 +596,20 @@ mod tests {
     fn 昔の保存データを読んでもおかしくならない() {
         // 進化があったころの保存データ（look・dopa_level が無く、形態名が昔のもの）
         let raw = r#"{"sero_points": 600.0, "dopa_points": -5.0, "balance": 40.0, "adopted": true,
-            "unlocked_forms": ["egg", "baby", "teen_dopa", "neutral", "neutral"], "items_owned": ["nope", "headphones", "headphones"],
-            "worn_head": "headphones", "worn_face": "acorn_hat"}"#;
+            "unlocked_forms": ["egg", "baby", "teen_dopa", "neutral", "neutral"], "items_owned": ["nope", "headphones", "hat_cap"],
+            "worn_head": "headphones", "worn_face": "acorn_hat", "talk_level": "loud", "pet_name": "  ぽち\n  "}"#;
         let mut st: PetState = serde_json::from_str(raw).unwrap();
         st.normalize();
         assert_eq!(st.dopa_points, 0.0);
         assert_eq!(st.dopa_level, LEVEL_START);
         assert_eq!(st.look, "neutral");
         assert_eq!(st.unlocked_forms, vec!["neutral".to_string()]);
-        assert_eq!(st.items_owned, vec!["headphones".to_string()]);
-        assert_eq!(st.worn_head.as_deref(), Some("headphones"));
+        // 前の id（headphones）は新しい id（hat_cap）に読みかわり、重なった分は1つにまとまる
+        assert_eq!(st.items_owned, vec!["hat_cap".to_string()]);
+        assert_eq!(st.worn_head.as_deref(), Some("hat_cap"));
+        assert_eq!(st.talk_level, "normal");
+        assert_eq!(st.pet_name, "ぽち");
+        assert!(st.show_taskbar);
         // 顔の場所に頭のアイテム（しかも持っていない）は外す
         assert_eq!(st.worn_face, None);
         // 知らない見た目の id は、ドパの数値から決め直す
@@ -676,8 +711,9 @@ mod tests {
     fn 最初からやり直すと見た目もきせかえも消える() {
         let mut st = PetState::default();
         st.set_level_debug(5.0);
-        st.items_owned.push("headphones".into());
-        st.worn_head = Some("headphones".into());
+        st.items_owned.push("hat_cap".into());
+        st.worn_head = Some("hat_cap".into());
+        st.pet_name = "ぽち".into();
         st.add_debug_points("dopa", 5);
         st.start_trip("dopa", 10).unwrap();
         st.reset_growth();
@@ -685,6 +721,15 @@ mod tests {
         assert_eq!(st.dopa_level, LEVEL_START);
         assert!(st.items_owned.is_empty() && st.worn_head.is_none() && st.trip.is_none());
         assert_eq!(st.unlocked_forms, vec!["neutral".to_string()]);
+        // なまえは消さない（「さいしょからそだてなおす」はポイントときせかえを消すもの）
+        assert_eq!(st.pet_name, "ぽち");
+    }
+
+    #[test]
+    fn なまえは空白と改行を取って長さをそろえる() {
+        assert_eq!(clean_pet_name("  ドパ\tまる\n"), "ドパまる");
+        assert_eq!(clean_pet_name("あいうえおかきくけこさしすせそ").chars().count(), PET_NAME_MAX);
+        assert_eq!(clean_pet_name("   "), "");
     }
 
     #[test]

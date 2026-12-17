@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Heart } from "lucide-react";
-import { lookSpriteUrl } from "../pet/art";
+import { PetSprite } from "../pet/PetSprite";
 
 /**
  * 初回起動の「本当にこの子を飼いますか？」画面。
@@ -64,11 +64,11 @@ export function AdoptScreen({ onAdopted }: { onAdopted: () => Promise<void> }) {
         {/* こども（まんなかの見た目）。いいえ のときは傾いて沈んで暗くなる（しょんぼり） */}
         <div className="relative h-28 w-28 flex items-end justify-center">
           <div className={sad ? "" : "animate-egg-wiggle"}>
-            <img
-              src={lookSpriteUrl("neutral", frame)}
+            <PetSprite
+              lookId="neutral"
+              frame={frame}
               alt="こども"
-              draggable={false}
-              className="pixelated w-24 h-24 drop-shadow-[0_8px_14px_rgba(0,0,0,0.55)] transition-all duration-700 ease-out"
+              className="w-24 h-24 drop-shadow-[0_8px_14px_rgba(0,0,0,0.55)] transition-all duration-700 ease-out"
               style={{
                 transform: sad ? "rotate(-16deg) translateY(10px)" : "none",
                 filter: sad ? "brightness(0.55) saturate(0.6)" : "none",

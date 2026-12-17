@@ -68,6 +68,19 @@
         "focus": false,
         "focusable": false,
         "visible": false
+      },
+      {
+        "label": "settings",
+        "title": "せってい",
+        "url": "index.html?view=settings",
+        "width": 430,
+        "height": 600,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "center": true,
+        "visible": false
       }
     ],
     "security": {

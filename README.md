@@ -21,7 +21,7 @@ DOPA-SERO/
 ├── build_release.ps1        # 配布用インストーラー (.exe / .msi) 生成
 ├── .env.example             # Adaption API キー設定テンプレート
 ├── desktop-tauri/           # Tauri v2 (Rust) + React + TypeScript + Tailwind CSS
-│   ├── public/sprites/      # 全11形態×2フレームの透過ドット絵PNG
+│   ├── public/art/          # 部屋・こども（5つの見た目）・きせかえ12こ のドット絵PNG
 │   ├── src/                 # React UI (App.tsx, TaskbarBar.tsx, api.ts)
 │   └── src-tauri/src/       # Pure Rust バックエンド (win32.rs, state.rs, adaption.rs, local_api.rs, lib.rs)
 └── youtube-extension/       # Chrome / Edge 用 Manifest V3 拡張機能

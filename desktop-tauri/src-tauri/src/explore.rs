@@ -20,7 +20,7 @@ pub const EXPLORE_TRIP_SEC: u64 = 60;
 /// 両端の見た目で探検に出たとき、めずらしいアイテムが出る確率
 pub const RARE_CHANCE: f64 = 0.35;
 
-/// きせかえアイテム1つ分。名前は学習データ（ai-training/build_dataset.py）の仮の名前と同じ
+/// きせかえアイテム1つ分
 #[derive(Debug, Clone, Serialize)]
 pub struct ItemInfo {
     pub id: &'static str,
@@ -34,21 +34,42 @@ pub struct ItemInfo {
 }
 
 pub const ITEMS: &[ItemInfo] = &[
+    // 絵はデザイン案（すりガラス案）のドット絵。public/art/items/<id>.png に、こどもと同じ大きさで置いてある
     // ── ドパ探検（にぎやか）──
-    ItemInfo { id: "headphones", name: "ヘッドホン", slot: "head", side: "dopa", rare: false },
-    ItemInfo { id: "neon_cap", name: "ネオンキャップ", slot: "head", side: "dopa", rare: false },
-    ItemInfo { id: "sparkle_glasses", name: "キラキラメガネ", slot: "face", side: "dopa", rare: false },
-    ItemInfo { id: "heart_sunglasses", name: "ハートサングラス", slot: "face", side: "dopa", rare: false },
-    ItemInfo { id: "shining_crown", name: "ひかる王冠", slot: "head", side: "dopa", rare: true },
-    ItemInfo { id: "star_goggles", name: "星のゴーグル", slot: "face", side: "dopa", rare: true },
+    ItemInfo { id: "hat_cap", name: "キャップ", slot: "head", side: "dopa", rare: false },
+    ItemInfo { id: "hat_cat", name: "ねこみみ", slot: "head", side: "dopa", rare: false },
+    ItemInfo { id: "face_sun", name: "サングラス", slot: "face", side: "dopa", rare: false },
+    ItemInfo { id: "face_heart", name: "ハート", slot: "face", side: "dopa", rare: false },
+    ItemInfo { id: "hat_crown", name: "おうかん", slot: "head", side: "dopa", rare: true },
+    ItemInfo { id: "face_star", name: "ほっぺ星", slot: "face", side: "dopa", rare: true },
     // ── セロ探検（しずか）──
-    ItemInfo { id: "acorn_hat", name: "どんぐりぼうし", slot: "head", side: "sero", rare: false },
-    ItemInfo { id: "flower_crown", name: "花かんむり", slot: "head", side: "sero", rare: false },
-    ItemInfo { id: "round_glasses", name: "まるメガネ", slot: "face", side: "sero", rare: false },
-    ItemInfo { id: "leaf_mask", name: "葉っぱのおめん", slot: "face", side: "sero", rare: false },
-    ItemInfo { id: "cloud_hat", name: "雲のぼうし", slot: "head", side: "sero", rare: true },
-    ItemInfo { id: "moon_glasses", name: "月のメガネ", slot: "face", side: "sero", rare: true },
+    ItemInfo { id: "hat_knit", name: "ニット", slot: "head", side: "sero", rare: false },
+    ItemInfo { id: "hat_ribbon", name: "リボン", slot: "head", side: "sero", rare: false },
+    ItemInfo { id: "face_glasses", name: "めがね", slot: "face", side: "sero", rare: false },
+    ItemInfo { id: "face_band", name: "ばんそうこう", slot: "face", side: "sero", rare: false },
+    ItemInfo { id: "hat_sprout", name: "ふたば", slot: "head", side: "sero", rare: true },
+    ItemInfo { id: "face_mask", name: "マスク", slot: "face", side: "sero", rare: true },
 ];
+
+/// 前のバージョン（仮の絵のころ）のアイテム id を、同じ場所・同じ側・同じめずらしさの新しい id に読みかえる。
+/// 保存データに前の id が残っていても、拾ったものが消えないようにするため
+pub fn legacy_item_id(old: &str) -> Option<&'static str> {
+    Some(match old {
+        "headphones" => "hat_cap",
+        "neon_cap" => "hat_cat",
+        "shining_crown" => "hat_crown",
+        "sparkle_glasses" => "face_sun",
+        "heart_sunglasses" => "face_heart",
+        "star_goggles" => "face_star",
+        "acorn_hat" => "hat_knit",
+        "flower_crown" => "hat_ribbon",
+        "cloud_hat" => "hat_sprout",
+        "round_glasses" => "face_glasses",
+        "leaf_mask" => "face_band",
+        "moon_glasses" => "face_mask",
+        _ => return None,
+    })
+}
 
 pub fn find_item(id: &str) -> Option<&'static ItemInfo> {
     ITEMS.iter().find(|i| i.id == id)
@@ -173,9 +194,9 @@ mod tests {
     #[test]
     fn まだ持っていないものを優先し_全部持っていたら持っているものから拾う() {
         let trip = Trip::new("dopa", "dopa", 0);
-        let owned: Vec<String> = vec!["headphones".into(), "neon_cap".into(), "sparkle_glasses".into()];
+        let owned: Vec<String> = vec!["hat_cap".into(), "hat_cat".into(), "face_sun".into()];
         for r in [0.0, 0.5, 0.99] {
-            assert_eq!(pick_item(&trip, &owned, &mut seq(vec![r])).id, "heart_sunglasses");
+            assert_eq!(pick_item(&trip, &owned, &mut seq(vec![r])).id, "face_heart");
         }
         let all: Vec<String> = ITEMS.iter().map(|i| i.id.to_string()).collect();
         let it = pick_item(&trip, &all, &mut seq(vec![0.5]));
@@ -186,7 +207,7 @@ mod tests {
     #[test]
     fn めずらしいものを全部持っていたらふつうのものになる() {
         let trip = Trip::new("dopa", "dopa_max", 0);
-        let owned: Vec<String> = vec!["shining_crown".into(), "star_goggles".into()];
+        let owned: Vec<String> = vec!["hat_crown".into(), "face_star".into()];
         let it = pick_item(&trip, &owned, &mut seq(vec![0.0, 0.0]));
         assert!(!it.rare);
         assert_eq!(it.side, "dopa");
@@ -202,5 +223,25 @@ mod tests {
         assert_eq!(t.remaining(5000), 0);
         // 時計が戻されても帰ってこられる
         assert!(t.is_due(10));
+    }
+
+    #[test]
+    fn 前のアイテムidは同じ場所と側の新しいidに読みかわる() {
+        for old in [
+            "headphones", "neon_cap", "shining_crown", "sparkle_glasses", "heart_sunglasses", "star_goggles",
+            "acorn_hat", "flower_crown", "cloud_hat", "round_glasses", "leaf_mask", "moon_glasses",
+        ] {
+            let id = legacy_item_id(old).unwrap();
+            assert!(find_item(id).is_some(), "{old} -> {id}");
+        }
+        assert_eq!(legacy_item_id("moon_glasses"), Some("face_mask"));
+        assert_eq!(legacy_item_id("hat_cap"), None);
+        // 12個がちょうど1つずつに対応する
+        let mut ids: Vec<&str> = ["headphones", "neon_cap", "shining_crown", "sparkle_glasses", "heart_sunglasses", "star_goggles",
+            "acorn_hat", "flower_crown", "cloud_hat", "round_glasses", "leaf_mask", "moon_glasses"]
+            .iter().map(|o| legacy_item_id(o).unwrap()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), ITEMS.len());
     }
 }
