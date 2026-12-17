@@ -980,7 +980,6 @@ async fn run_monitor_loop(runtime: Arc<AppRuntime>, pet_ctl: Arc<DesktopPetCtl>)
                 let p = g.save_path.clone();
                 g.state.save(&p);
                 last_save = now;
-                let mut rng = rand::rng();
                 // しゃべる量が「少なめ」のときは、定期のひとこと（Adaption）は出さない
                 if trigger_adapt.is_none() && g.state.trip.is_none() && g.state.talk_level != "less" {
                     trigger_adapt = Some(("periodic", false));

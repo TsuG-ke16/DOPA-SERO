@@ -3,16 +3,6 @@
 import type { LookId } from "../types";
 
 export type TimePhase = "morning" | "day" | "evening" | "night" | "late_night";
-export type TimeOverride = "auto" | TimePhase;
-
-export const TIME_PHASES: { id: TimeOverride; label: string }[] = [
-  { id: "auto", label: "自動" },
-  { id: "morning", label: "朝" },
-  { id: "day", label: "昼" },
-  { id: "evening", label: "夕方" },
-  { id: "night", label: "夜" },
-  { id: "late_night", label: "深夜(寝る)" },
-];
 
 export function getTimePhase(hour: number): TimePhase {
   if (hour >= 6 && hour < 11) return "morning";
