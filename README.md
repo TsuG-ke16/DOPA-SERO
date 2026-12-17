@@ -1,5 +1,9 @@
 # DOPA vs SERO（ドパガキ＆セロガキ育成ソフト）
 
+<p align="center">
+  <img src="docs/preview.png" alt="DOPA vs SERO プレビュー" width="760" />
+</p>
+
 パソコンの作業内容に応じて、**タスクバーやデスクトップに住むドット絵キャラクター**が **セロガキ**（穏やか集中）や **ドパガキ**（ハイテンション刺激寄り）へ変化・成長する、**Pure Rust (Tauri v2) ＋ React ＋ TypeScript ＋ Tailwind CSS** 製の Windows デスクトップアプリ ＋ Chrome/Edge 連携拡張機能です。
 
 ## 主な機能
