@@ -20,7 +20,7 @@ import type { PetStatus } from "../types";
 
 /** Rust から "desktop-pet" イベントで届く中身 */
 interface PetView {
-  mode: "walk" | "idle" | "sit" | "fall" | "dragged";
+  mode: "walk" | "idle" | "sit" | "fall" | "climb" | "dragged";
   facing: number; // 1 = 右, -1 = 左
   /**
    * ドパる・セロる中の見た目（無ければ null / 来ない）
@@ -47,6 +47,7 @@ const FRAME_MS: Record<PetView["mode"], number> = {
   idle: 650,
   sit: 900,
   fall: 140,
+  climb: 170,
   dragged: 110,
 };
 
@@ -76,10 +77,10 @@ export function DesktopPet() {
 
   const act = view.act ?? null;
 
-  // 2枚の画像を交互に出してアニメーションさせる（ドパ寄りは歩きが速い）
+  // 2枚の画像を交互に出してアニメーションさせる（ドパ寄りは歩き・よじ登りが速い）
   useEffect(() => {
-    const fast = status?.alignment === "dopa" && view.mode === "walk";
-    let ms = fast ? 120 : FRAME_MS[view.mode];
+    const fast = status?.alignment === "dopa" && (view.mode === "walk" || view.mode === "climb");
+    let ms = fast ? 115 : FRAME_MS[view.mode];
     if (act === "flail") ms = FLAIL_FRAME_MS;
     if (act === "lie") ms = LIE_FRAME_MS;
     const id = setInterval(() => setFrame((f) => (f + 1) % 2), ms);
@@ -119,6 +120,7 @@ export function DesktopPet() {
   let pose = "translateY(9%)";
   if (view.mode === "sit") pose += " scaleY(0.92)"; // 座ると少しつぶれる
   if (view.mode === "fall") pose += ` rotate(${view.facing * 8}deg)`;
+  if (view.mode === "climb") pose = `translateY(4%) rotate(${view.facing * 10}deg)`; // 壁にしがみつく傾き
   if (view.mode === "dragged") pose += ` rotate(${frame === 0 ? -10 : 10}deg)`; // じたばた
   // つかまれている・落ちているときは、そっちの見た目を優先する（ドパる・セロるの見た目は重ねない）
   const free = view.mode !== "dragged" && view.mode !== "fall";
@@ -144,6 +146,8 @@ export function DesktopPet() {
     motionClass = "animate-pet-breathe";
   } else if (landing) {
     motionClass = "animate-pet-land";
+  } else if (free && !act && view.mode === "climb") {
+    motionClass = status.alignment === "dopa" ? "animate-pet-climb-fast" : "animate-pet-climb";
   } else if (free && !act && view.mode === "walk") {
     motionClass = status.alignment === "dopa" ? "animate-pet-waddle-fast" : "animate-pet-waddle";
   } else if (free && !act && (view.mode === "idle" || view.mode === "sit")) {

@@ -183,3 +183,19 @@
   transform-origin: 50% 100%;
   animation: pet-mini-hop 0.55s ease-out both;
 }
+
+/* 壁よじ登り（手足を交互に動かしてよいしょ、よいしょ） */
+@keyframes pet-climb {
+  0%, 100% { transform: translateY(1px) rotate(-7deg) scale(0.96, 1.05); }
+  25% { transform: translateY(-3px) rotate(0deg) scale(1.04, 0.96); }
+  50% { transform: translateY(1px) rotate(7deg) scale(0.96, 1.05); }
+  75% { transform: translateY(-3px) rotate(0deg) scale(1.04, 0.96); }
+}
+.animate-pet-climb {
+  transform-origin: 50% 50%;
+  animation: pet-climb 0.44s ease-in-out infinite;
+}
+.animate-pet-climb-fast {
+  transform-origin: 50% 50%;
+  animation: pet-climb 0.28s ease-in-out infinite;
+}
