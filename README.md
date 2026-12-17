@@ -63,8 +63,10 @@
 ## インストール（ユーザー向け）
 
 [GitHub Releases](https://github.com/TsuG-ke16/DOPA-SERO/releases/latest) から最新版をダウンロードしてください：
-- **`DOPA.vs.SERO_*_x64-setup.exe`**（推奨インストーラー）
+- **`DOPA.vs.SERO_*_x64_en-US.msi`**（推奨インストーラー）
 - **`DOPA-SERO-youtube-extension.zip`**（任意：YouTube 連携・集中ブロックを使う場合は解凍して `chrome://extensions` から「パッケージ化されていない拡張機能を読み込む」）
+
+> ※ 個人開発アプリのため初回実行時に Windows の保護画面（SmartScreen）が表示されることがあります。その場合は「詳細情報」→「実行」を押して進めてください。
 
 API キーの設定は不要です。起動するだけでそのまま使えます。
 
