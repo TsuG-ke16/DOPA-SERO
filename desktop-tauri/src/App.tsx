@@ -44,8 +44,6 @@ const ROOM_W = 736;
 const ROOM_H = 412;
 /** ウィンドウの見出しの高さ */
 const HEADER_H = 46;
-/** 部屋のこどもを何回さわると Debug が出るか */
-const DEBUG_CLICKS = 10;
 /** 新しいセリフを吹き出しに出しておく時間（ミリ秒）。すぎたら見た目ごとのひとことに戻す */
 const LINE_MS = 9000;
 
@@ -53,7 +51,6 @@ export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [closetOpen, setClosetOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
-  const kidClicksRef = useRef(0);
   /** 部屋の下に少しだけ出すお知らせ（出かけられなかったときなど） */
   const [note, setNote] = useState<string | null>(null);
 
@@ -73,6 +70,18 @@ export default function App() {
     const t = setTimeout(() => setNote(null), 3500);
     return () => clearTimeout(t);
   }, [note]);
+
+  // 開発者向け隠しショートカット: Ctrl+Shift+D で Debug パネルを開閉（キャラクリックでは開かない）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        setDebugOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const look: LookId = asLook(status?.look_id);
   const { a, bob } = useLookClock(look);
@@ -102,13 +111,6 @@ export default function App() {
   };
 
   const handleKid = async () => {
-    if (!debugOpen) {
-      kidClicksRef.current += 1;
-      if (kidClicksRef.current >= DEBUG_CLICKS) {
-        kidClicksRef.current = 0;
-        setDebugOpen(true);
-      }
-    }
     await sendAction("pet");
     await refresh();
   };
