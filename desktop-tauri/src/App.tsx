@@ -311,6 +311,25 @@ function Room({
       ? "まだ寝ない！あと1本だけ…"
       : rawLine;
   const [going, setGoing] = useState(false);
+  const [curtainClosed, setCurtainClosed] = useState(() => {
+    try {
+      return window.localStorage.getItem("dopa_sero_curtain_closed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCurtain = () => {
+    setCurtainClosed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("dopa_sero_curtain_closed", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      onNote(next ? "カーテンをしめたよ" : "カーテンをあけたよ");
+      return next;
+    });
+  };
 
   // マウスカーソルの方を向いて眺める + 多彩なモーション（なでられ喜び・伸び・きょろきょろ・ぴょんっ）
   const [facing, setFacing] = useState<1 | -1>(1);
@@ -451,6 +470,15 @@ function Room({
       <Jar x={572} value={status.sero_pt} fill={sj} />
 
       <img src={ROOM_IMG.room} alt="" draggable={false} className="pixelated absolute left-0 top-0" style={{ width: ROOM_W, height: ROOM_H }} />
+      {curtainClosed && (
+        <img
+          src={ROOM_IMG.curtainClosed}
+          alt=""
+          draggable={false}
+          className="pixelated absolute left-0 top-0 pointer-events-none"
+          style={{ width: ROOM_W, height: ROOM_H }}
+        />
+      )}
       {away && <OpenDoorOutside look={look} />}
       {closetOpen && <OpenClosetOverlay />}
 
@@ -464,6 +492,12 @@ function Room({
         <div
           className="absolute inset-0 pointer-events-none transition-colors duration-700"
           style={{ background: timeOverlay.bg, mixBlendMode: timeOverlay.blend }}
+        />
+      )}
+      {curtainClosed && (
+        <div
+          className="absolute inset-0 pointer-events-none transition-opacity duration-300"
+          style={{ background: "rgba(32, 22, 54, 0.14)" }}
         />
       )}
       {phase === "late_night" && (
@@ -505,6 +539,20 @@ function Room({
       <Hotspot left={14} top={36} width={154} height={312} title="きがえる" onClick={onCloset}>
         <Tag top={150} maxWidth={146}>
           きがえる
+        </Tag>
+      </Hotspot>
+
+      {/* 窓・カーテン（クリックで開閉） */}
+      <Hotspot
+        left={188}
+        top={30}
+        width={186}
+        height={128}
+        title={curtainClosed ? "カーテンをあける" : "カーテンをしめる"}
+        onClick={toggleCurtain}
+      >
+        <Tag top={52} maxWidth={136}>
+          {curtainClosed ? "カーテンをあける" : "カーテンをしめる"}
         </Tag>
       </Hotspot>
 
