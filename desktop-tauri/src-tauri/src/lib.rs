@@ -571,22 +571,21 @@ impl AppRuntime {
                 self.spawn_update_check();
                 json!({"ok": true})
             }
-            "apply_update" => {
-                let started = self.spawn_apply_update();
-                json!({"ok": started})
-            }
-            "reset_growth" => {
-                {
-                    let mut g = self.inner.lock().unwrap();
-                    g.state.reset_growth();
-                    let p = g.save_path.clone();
-                    g.state.save(&p);
-                }
-                self.set_dialogue("はじめからやり直したよ。またよろしくね！".into(), None);
-                json!({"ok": true})
-            }
+            // apply_update（アップデートを入れる）と reset_growth（そだてなおす）は、
+            // ブラウザの拡張からも届く HTTP では受けない。アプリの画面から Tauri コマンドで呼ぶ
             _ => json!({"ok": false, "error": "unknown_action"}),
         }
+    }
+
+    /// さいしょからそだてなおす（ポイントとアイテムを消す。なまえは残す）
+    fn reset_growth(&self) {
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.state.reset_growth();
+            let p = g.save_path.clone();
+            g.state.save(&p);
+        }
+        self.set_dialogue("はじめからやり直したよ。またよろしくね！".into(), None);
     }
 
     /// いまの見た目で、場面 scene のセリフを1つ選ぶ
@@ -1125,8 +1124,6 @@ fn debug_mischief(
     g.mischief.force_start(&kind, &ctx, &mut roll).map(|_| ())
 }
 
-/// adaption_settings.json の置き場所。Windows では %APPDATA%\com.dopasero.pet（identifier）。
-/// 取れない・作れないときは今まで通り data_dir（exe の隣）にする
 /// 設定の別ウィンドウを開く（部屋の歯車ボタン）。JS: invoke("open_settings_window")
 #[tauri::command]
 fn open_settings_window(app: tauri::AppHandle) {
@@ -1193,21 +1190,47 @@ fn save_app_settings(
             let _ = tb.hide();
         }
     }
+    // 小さい部屋をしまうときに部屋（main）も隠れていると、どこからも戻せなくなる。
+    // だから部屋を出しておく（最小化されていても戻す）
+    if !show_taskbar {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if !main_win.is_visible().unwrap_or(true) {
+                let _ = main_win.show();
+            }
+        }
+    }
     Ok(out)
 }
 
 /// 「パソコンを起動したら開く」がオンか。JS: invoke("get_autostart")
+/// reg.exe を待つので、画面が止まらないように別のスレッドで動かす
 #[tauri::command]
-fn get_autostart() -> bool {
-    autostart::is_enabled()
+async fn get_autostart() -> bool {
+    tauri::async_runtime::spawn_blocking(autostart::is_enabled).await.unwrap_or(false)
 }
 
 /// 「パソコンを起動したら開く」を切りかえる。JS: invoke("set_autostart", { enabled })
 #[tauri::command]
-fn set_autostart(enabled: bool) -> Result<bool, String> {
-    autostart::set_enabled(enabled)
+async fn set_autostart(enabled: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || autostart::set_enabled(enabled))
+        .await
+        .map_err(|e| format!("設定を変えられませんでした: {e}"))?
 }
 
+/// 設定の「さいしょからそだてなおす」。JS: invoke("reset_growth")
+#[tauri::command]
+fn reset_growth(runtime: tauri::State<'_, Arc<AppRuntime>>) {
+    runtime.reset_growth();
+}
+
+/// 設定の「あたらしくする」（アップデートを入れる）。JS: invoke("apply_update")
+#[tauri::command]
+fn apply_update(runtime: tauri::State<'_, Arc<AppRuntime>>) -> bool {
+    runtime.spawn_apply_update()
+}
+
+/// adaption_settings.json の置き場所。Windows では %APPDATA%\com.dopasero.pet（identifier）。
+/// 取れない・作れないときは今まで通り data_dir（exe の隣）にする
 fn resolve_settings_dir(app: &tauri::App, fallback: &Path) -> PathBuf {
     match app.path().app_data_dir() {
         Ok(dir) if std::fs::create_dir_all(&dir).is_ok() => dir,
@@ -1299,23 +1322,34 @@ pub fn run() {
             open_settings_window,
             save_app_settings,
             get_autostart,
-            set_autostart
+            set_autostart,
+            reset_growth,
+            apply_update
         ])
         .on_window_event(|win, event| {
             // 確認画面（まだ飼っていない）のときに main が閉じられたら、アプリごと終わる。
             // このときミニバー（taskbar）は隠れているので、main だけ閉じると
             // 画面に何も無いのにプロセスだけ残ってしまうため
             if win.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
-                    let adopted = win
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let (adopted, show_taskbar) = win
                         .app_handle()
                         .state::<Arc<AppRuntime>>()
                         .inner
                         .lock()
-                        .map(|g| g.state.adopted)
-                        .unwrap_or(true);
+                        .map(|g| (g.state.adopted, g.state.show_taskbar))
+                        .unwrap_or((true, true));
                     if !adopted {
                         win.app_handle().exit(0);
+                        return;
+                    }
+                    // Alt+F4 などで閉じられても消さない（消すと、小さい部屋から開けなくなる）。
+                    // 小さい部屋が出ていれば隠し、出ていなければ最小化する（部屋の ✕ と同じ）
+                    api.prevent_close();
+                    if show_taskbar {
+                        let _ = win.hide();
+                    } else {
+                        let _ = win.minimize();
                     }
                     return;
                 }
@@ -1338,10 +1372,11 @@ pub fn run() {
         })
         .setup(move |app| {
             position_windows(app);
-            // 設定で「タスクバーに小さい部屋を出す」をオフにしていたら、ミニバーは出さない
-            if !rt_setup.inner.lock().unwrap().state.show_taskbar {
+            // ミニバーは最初は隠してある（tauri.conf.json）。飼っていて、設定でオンのときだけ出す
+            // （オフにしているのに一瞬だけ見えることがないように）
+            if adopted && rt_setup.inner.lock().unwrap().state.show_taskbar {
                 if let Some(tb) = app.get_webview_window("taskbar") {
-                    let _ = tb.hide();
+                    let _ = tb.show();
                 }
             }
             if !adopted {

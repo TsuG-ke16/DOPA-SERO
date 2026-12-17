@@ -188,7 +188,7 @@ export default function App() {
           {status && !needsAdopt && (note || status.paused) && (
             <div
               className="absolute z-30 text-center text-[12px] font-bold py-1 rounded-full pointer-events-none"
-              style={{ bottom: 10, left: 348 - 100, width: 200, background: "rgba(36, 28, 58, 0.78)", color: "#fff" }}
+              style={{ bottom: 10, left: ROOM_W / 2 - 100, width: 200, background: "rgba(36, 28, 58, 0.78)", color: "#fff" }}
             >
               {note ?? "ひとやすみ中（せっていで戻せます）"}
             </div>
@@ -296,17 +296,19 @@ function Room({
       })}
 
       {/* びんのラベル（数字） */}
-      <JarLabel x={516} text={`ドパ ${status.dopa_pt}`} />
-      <JarLabel x={564} text={`セロ ${status.sero_pt}`} />
+      <JarLabel center={542} text={`ドパ ${status.dopa_pt}`} />
+      <JarLabel center={590} text={`セロ ${status.sero_pt}`} />
 
       {/* クローゼット */}
       <Hotspot left={14} top={36} width={154} height={312} title="きがえる" onClick={onCloset}>
-        <Tag top={150}>きがえる</Tag>
+        <Tag top={150} maxWidth={146}>
+          きがえる
+        </Tag>
       </Hotspot>
 
       {/* ドア */}
       <Hotspot left={620} top={40} width={112} height={312} title={doorTag} onClick={goOut} disabled={away || going}>
-        <Tag top={150} dim={!canGo && !away}>
+        <Tag top={150} maxWidth={104} dim={!canGo && !away}>
           {doorTag}
         </Tag>
       </Hotspot>
@@ -396,11 +398,21 @@ function Jar({ x, value, fill }: { x: number; value: number; fill: { bg: string;
   );
 }
 
-function JarLabel({ x, text }: { x: number; text: string }) {
+/** びんのラベル。center はびんのまんなかの x。数字がふえても、びんのまんなかからはみ出さずに広がる */
+function JarLabel({ center, text }: { center: number; text: string }) {
   return (
     <div
-      className="absolute text-center text-[11px] font-bold rounded-full pointer-events-none"
-      style={{ left: x, top: 138, width: 52, background: "rgba(255, 255, 255, 0.9)", color: INK, lineHeight: "16px" }}
+      className="absolute text-center text-[11px] font-bold rounded-full pointer-events-none whitespace-nowrap"
+      style={{
+        left: center,
+        top: 138,
+        minWidth: 44,
+        padding: "0 5px",
+        transform: "translateX(-50%)",
+        background: "rgba(255, 255, 255, 0.9)",
+        color: INK,
+        lineHeight: "16px",
+      }}
     >
       {text}
     </div>
@@ -440,12 +452,14 @@ function Hotspot({
   );
 }
 
-function Tag({ top, dim, children }: { top: number; dim?: boolean; children: ReactNode }) {
+/** ものの名前の札。はみ出しそうなときは2行にする（ドアの「おでかけ（ドパ5）」など） */
+function Tag({ top, maxWidth, dim, children }: { top: number; maxWidth: number; dim?: boolean; children: ReactNode }) {
   return (
     <span
-      className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-[12px] font-bold px-2.5 py-0.5 rounded-full opacity-90 group-hover:opacity-100"
+      className="absolute left-1/2 -translate-x-1/2 w-max text-center leading-tight text-[12px] font-bold px-2.5 py-0.5 rounded-[10px] opacity-90 group-hover:opacity-100"
       style={{
         top,
+        maxWidth,
         background: dim ? "rgba(255, 255, 255, 0.7)" : "rgba(255, 255, 255, 0.92)",
         color: dim ? INK_SUB : INK,
         boxShadow: "0 2px 8px rgba(36, 28, 58, 0.2)",
@@ -475,6 +489,21 @@ function Closet({
 }) {
   const owned = status.items.filter((it) => it.owned).length;
   const [busy, setBusy] = useState(false);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  // onClose は部屋が描きなおされるたびに新しくなるので、ref で持つ（フォーカスを毎秒うばわないように）
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // 開いたら ✕ にフォーカスを置き、Esc で閉じる（キーボードでも使えるように）
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const isWorn = (it: ItemSummary) => status.worn[it.slot] === it.id;
 
@@ -491,12 +520,13 @@ function Closet({
     // まわりをさわると閉じる
     <div className="absolute inset-0 z-20" onClick={onClose}>
       <GlassBox g={PLAIN_GLASS} radius={20} style={{ position: "absolute", left: 180, top: 60, width: 392, padding: 14 }}>
-        <div onClick={(e) => e.stopPropagation()}>
+        <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="きがえ">
           <div className="flex items-center justify-between mb-2.5">
             <span className="text-[14px] font-extrabold">
               きがえ {owned} / {status.items.length}
             </span>
             <button
+              ref={closeRef}
               type="button"
               onClick={onClose}
               title="とじる"

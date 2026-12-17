@@ -157,7 +157,7 @@ export function DebugPanel({
               更新確認 (v{status.update_info?.current_version ?? "1.0.0"})
             </button>
             <button
-              onClick={() => runAction("reset_growth")}
+              onClick={() => invoke("reset_growth").catch(() => {}).then(refreshStatus)}
               className="flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-800 hover:bg-red-500/30 border border-white/10 text-[11px] text-slate-300 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" /> リセット

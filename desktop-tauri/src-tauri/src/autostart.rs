@@ -18,10 +18,33 @@ fn reg(args: &[&str]) -> std::io::Result<std::process::Output> {
     std::process::Command::new("reg.exe").args(args).creation_flags(CREATE_NO_WINDOW).output()
 }
 
-/// いま「起動したら開く」になっているか
+/// 一覧に名前が書いてあるか（書いてある場所が今の exe かどうかは見ない）
+#[cfg(windows)]
+fn value_exists() -> bool {
+    reg(&["query", RUN_KEY, "/v", VALUE_NAME]).map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// いま「起動したら開く」になっているか。
+/// アプリを別の場所に動かしたあとは、古い場所が書いてあっても「オフ」として見せる
+/// （オンにし直すと、今の場所で書きなおす）
 #[cfg(windows)]
 pub fn is_enabled() -> bool {
-    reg(&["query", RUN_KEY, "/v", VALUE_NAME]).map(|o| o.status.success()).unwrap_or(false)
+    let Ok(out) = reg(&["query", RUN_KEY, "/v", VALUE_NAME]) else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    let exe = exe.display().to_string();
+    // reg.exe の出力はコンソールの文字コード（日本語の Windows なら Shift_JIS）なので、
+    // 日本語などが入った場所はうまく読み比べられない。英数字だけの場所のときだけ比べる
+    if !exe.is_ascii() {
+        return true;
+    }
+    String::from_utf8_lossy(&out.stdout).to_lowercase().contains(&exe.to_lowercase())
 }
 
 /// オン・オフを切りかえる。うまくいったら、切りかえたあとの状態を返す
@@ -33,7 +56,7 @@ pub fn set_enabled(enabled: bool) -> Result<bool, String> {
         let data = format!("\"{}\"", exe.display());
         reg(&["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &data, "/f"])
     } else {
-        if !is_enabled() {
+        if !value_exists() {
             return Ok(false);
         }
         reg(&["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])

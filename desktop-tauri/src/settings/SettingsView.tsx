@@ -282,19 +282,19 @@ function MischiefRows({
         desc={k.desc}
         indent
       >
-        <Switch on={kindOn(k.id)} label={k.label} onChange={(on) => save({ kinds: { [k.id]: on } })} />
+        <Switch on={kindOn(k.id)} label={k.label} disabled={busy} onChange={(on) => save({ kinds: { [k.id]: on } })} />
       </Row>
     ));
 
   return (
     <>
       <Row label="ちょっかいを出す" desc="する前に吹き出しで予告します。全画面・操作中・会議アプリのときはしません">
-        <Switch on={m.enabled} label="ちょっかいを出す" onChange={(on) => save({ enabled: on })} />
+        <Switch on={m.enabled} label="ちょっかいを出す" disabled={busy} onChange={(on) => save({ enabled: on })} />
       </Row>
       {/* 全体がオフのときも設定はいじれるが、効いていないことが分かるように薄くする */}
       <div className={`transition-opacity ${m.enabled ? "" : "opacity-50"}`}>
         <Row label="ちょっかいの多さ">
-          <Seg options={FREQUENCIES} value={m.frequency} onChange={(v) => save({ frequency: v })} />
+          <Seg options={FREQUENCIES} value={m.frequency} disabled={busy} onChange={(v) => save({ frequency: v })} />
         </Row>
         <SubHead color="#e2337d">ドパる</SubHead>
         {kindRows("doparu")}
@@ -580,10 +580,15 @@ function AppRows({
                 : "";
 
   const reset = async () => {
-    await sendAction("reset_growth");
+    // 消す操作なので、ブラウザからも届く HTTP ではなく Tauri コマンドで送る
+    try {
+      await invoke("reset_growth");
+      say("さいしょからにしました");
+    } catch (e) {
+      fail(errText(e, "やりなおせませんでした"));
+    }
     setConfirmReset(false);
     await onSaved();
-    say("さいしょからにしました");
   };
 
   return (
@@ -604,7 +609,14 @@ function AppRows({
         <div className="flex items-center gap-2">
           <span className="text-[12px] font-bold">v{u?.current_version ?? "?"}</span>
           {u?.available ? (
-            <SmallButton primary disabled={u.status === "downloading" || u.status === "installing"} onClick={() => sendAction("apply_update").then(onSaved)}>
+            <SmallButton primary disabled={u.status === "downloading" || u.status === "installing"} onClick={() =>
+                invoke<boolean>("apply_update")
+                  .catch(() => false)
+                  .then((ok) => {
+                    if (!ok) fail("あたらしくできませんでした");
+                    return onSaved();
+                  })
+              }>
               あたらしくする
             </SmallButton>
           ) : (
@@ -746,7 +758,17 @@ function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (on:
 }
 
 /** いくつかから1つ選ぶボタン（少なめ / ふつう / 多め など） */
-function Seg<T extends string>({ options, value, onChange }: { options: [T, string][]; value: T; onChange: (v: T) => void }) {
+function Seg<T extends string>({
+  options,
+  value,
+  onChange,
+  disabled,
+}: {
+  options: [T, string][];
+  value: T;
+  onChange: (v: T) => void;
+  disabled?: boolean;
+}) {
   return (
     <div className="inline-flex p-0.5 rounded-full" style={{ background: "rgba(36, 28, 58, 0.07)" }}>
       {options.map(([id, label]) => (
@@ -755,7 +777,8 @@ function Seg<T extends string>({ options, value, onChange }: { options: [T, stri
           type="button"
           onClick={() => id !== value && onChange(id)}
           aria-pressed={id === value}
-          className="px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer transition-colors"
+          disabled={disabled}
+          className="px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer disabled:cursor-default transition-colors"
           style={id === value ? { background: "#fff", color: INK, boxShadow: "0 1px 4px rgba(36, 28, 58, 0.15)" } : { color: INK_SUB }}
         >
           {label}
