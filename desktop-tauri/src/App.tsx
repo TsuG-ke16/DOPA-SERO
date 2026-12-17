@@ -551,9 +551,11 @@ function Room({
         );
       })}
 
-      {/* びんのラベル（数字） */}
-      <JarLabel center={542} text={`ドパ ${status.dopa_pt}`} />
-      <JarLabel center={590} text={`セロ ${status.sero_pt}`} />
+      {/* びんのラベル（ホバー時だけ表示） */}
+      <div className="group absolute" style={{ left: 520, top: 32, width: 92, height: 82 }}>
+        <JarLabel center={22} text={`ドパ ${status.dopa_pt}`} />
+        <JarLabel center={70} text={`セロ ${status.sero_pt}`} />
+      </div>
 
       {/* クローゼット */}
       <Hotspot left={14} top={36} width={154} height={312} title="きがえる" onClick={onCloset}>
@@ -921,16 +923,17 @@ function Jar({ x, value, fill }: { x: number; value: number; fill: { bg: string;
 function JarLabel({ center, text }: { center: number; text: string }) {
   return (
     <div
-      className="absolute text-center text-[11px] font-bold rounded-full pointer-events-none whitespace-nowrap"
+      className="absolute text-center text-[11px] font-bold rounded-full pointer-events-none whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150"
       style={{
         left: center,
-        top: 138,
+        top: 86,
         minWidth: 44,
         padding: "0 5px",
         transform: "translateX(-50%)",
-        background: "rgba(255, 255, 255, 0.9)",
+        background: "rgba(255, 255, 255, 0.92)",
         color: INK,
         lineHeight: "16px",
+        boxShadow: "0 2px 6px rgba(36, 28, 58, 0.18)",
       }}
     >
       {text}
@@ -975,11 +978,11 @@ function Hotspot({
 function Tag({ top, maxWidth, dim, children }: { top: number; maxWidth: number; dim?: boolean; children: ReactNode }) {
   return (
     <span
-      className="absolute left-1/2 -translate-x-1/2 w-max text-center leading-tight text-[12px] font-bold px-2.5 py-0.5 rounded-[10px] opacity-90 group-hover:opacity-100"
+      className="absolute left-1/2 -translate-x-1/2 w-max text-center leading-tight text-[12px] font-bold px-2.5 py-0.5 rounded-[10px] opacity-0 group-hover:opacity-100 transition-opacity duration-150 pointer-events-none"
       style={{
         top,
         maxWidth,
-        background: dim ? "rgba(255, 255, 255, 0.7)" : "rgba(255, 255, 255, 0.92)",
+        background: dim ? "rgba(255, 255, 255, 0.78)" : "rgba(255, 255, 255, 0.94)",
         color: dim ? INK_SUB : INK,
         boxShadow: "0 2px 8px rgba(36, 28, 58, 0.2)",
       }}
