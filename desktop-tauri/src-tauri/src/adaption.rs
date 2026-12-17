@@ -12,8 +12,13 @@ const ADAPTION_ENDPOINT: &str = "https://api.prod.adaptionlabs.ai/api/v1/respons
 pub const DEFAULT_MODEL: &str = "gemma-4-26b-a4b-it";
 
 const SYSTEM_INSTRUCTIONS: &str = r#"あなたはWindowsタスクバーに常駐する育成キャラ「ドパガキ＆セロガキ」の頭脳です。
-プレイヤーがPCで使っているアプリ・ゲーム履歴と現在の状態（セロ寄り=穏やか集中 / ドパ寄り=ハイテンション刺激中毒）に合わせて、
+プレイヤーがPCで使っているアプリの「使用割合（%）」・ジャンル傾向・現在の状態（セロ寄り=穏やか集中 / ドパ寄り=ハイテンション刺激中毒）に合わせて、
 キャラクターの「二つ名」「趣味タグ」「今の状況に刺さる一言セリフ」「フレネミー発動時の煽り」を適応させてください。
+
+【割合に応じた言動の染まり方ルール】
+- 使用割合がいちばん大きいジャンル（開発・資料/創作・ゲーム・動画/配信・SNS/通話など）の語彙やネタを自然にセリフへ混ぜること（例: 開発が多い→ビルド・進捗・バグネタ、資料が多い→スライド・締切ネタ、ゲーム/動画が多い→ランク・配信・あと1本ネタ）。
+- 複数のジャンルを行き来しているときは、そのギャップや切り替えをユーモラスに触れてもよい。
+- セロ割合とドパ割合のバランスに合わせて、落ち着き具合やハイテンション具合を調整すること。
 
 必ず以下のJSONオブジェクトのみを出力してください（前後に余計な文章や説明を書かないこと）:
 {
@@ -371,6 +376,8 @@ pub struct AdaptionObservation {
     pub current_app: String,
     pub previous_app: String,
     pub top_apps: Vec<(String, u64)>,
+    pub today_sero_sec: u64,
+    pub today_dopa_sec: u64,
     pub streak_sec: u64,
     pub event_context: String,
     pub recent_dialogues: Vec<String>,
@@ -442,7 +449,139 @@ fn parse_advice(raw: &str) -> Option<AdaptionAdvice> {
     })
 }
 
+fn classify_app_genre(app_name: &str) -> &'static str {
+    let low = app_name.to_lowercase();
+    if [
+        "code", "cursor", "antigravity", "devenv", "idea", "pycharm", "webstorm", "goland",
+        "rustrover", "clion", "xcode", "terminal", "powershell", "windowsterminal", "cmd",
+        "git", "github", "docker", "wsl", "neovim", "vim", "python", "cargo",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        "開発"
+    } else if [
+        "powerpnt", "powerpoint", "winword", "word", "excel", "notion", "obsidian", "figma",
+        "canva", "blender", "photoshop", "illustrator", "acrobat", "onenote", "docs", "slides",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        "資料・創作"
+    } else if [
+        "valorant", "apex", "r5apex", "league", "overwatch", "cs2", "fortnite", "steam", "genshin",
+        "starrail", "minecraft", "terraria", "factorio", "palworld", "eldenring", "riot",
+        "epicgames", "vrchat", "ffxiv", "streetfighter",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        "ゲーム"
+    } else if ["youtube", "tiktok", "twitch", "niconico", "netflix", "primevideo", "abema", "shorts"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "動画・配信"
+    } else if ["discord", "slack", "teams", "line", "twitter", "x.com", "instagram", "reddit"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "SNS・通話"
+    } else if ["chrome", "msedge", "edge", "firefox", "brave", "opera", "arc", "google"]
+        .iter()
+        .any(|k| low.contains(k))
+    {
+        "ブラウザ"
+    } else {
+        "その他"
+    }
+}
+
+struct AppShareProfile {
+    app_share_line: String,
+    genre_share_line: String,
+    balance_line: String,
+    dominant_genre: &'static str,
+    dominant_pct: u8,
+    dominant_app: String,
+}
+
+fn build_app_share_profile(obs: &AdaptionObservation) -> AppShareProfile {
+    let total_sec: u64 = obs.top_apps.iter().map(|(_, s)| *s).sum();
+    let mut genre_totals: Vec<(&'static str, u64)> = Vec::new();
+    let mut app_parts: Vec<String> = Vec::new();
+
+    for (name, sec) in obs.top_apps.iter().take(6) {
+        let genre = classify_app_genre(name);
+        let pct = if total_sec > 0 {
+            ((*sec as f64 / total_sec as f64) * 100.0).round() as u8
+        } else {
+            0
+        };
+        let mins = (*sec / 60).max(1);
+        app_parts.push(format!("{name} {pct}%({genre}/{mins}分)"));
+        if let Some(entry) = genre_totals.iter_mut().find(|(g, _)| *g == genre) {
+            entry.1 += *sec;
+        } else {
+            genre_totals.push((genre, *sec));
+        }
+    }
+    genre_totals.sort_by(|a, b| b.1.cmp(&a.1));
+
+    let genre_share_line = if total_sec == 0 || genre_totals.is_empty() {
+        "まだ記録が少ない".to_string()
+    } else {
+        genre_totals
+            .iter()
+            .take(4)
+            .map(|(g, s)| {
+                let pct = ((*s as f64 / total_sec as f64) * 100.0).round() as u8;
+                format!("{g} {pct}%")
+            })
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+
+    let (dominant_genre, dominant_pct) = if total_sec > 0 {
+        genre_totals
+            .first()
+            .map(|(g, s)| (*g, ((*s as f64 / total_sec as f64) * 100.0).round() as u8))
+            .unwrap_or(("PC観察", 0))
+    } else {
+        ("PC観察", 0)
+    };
+
+    let dominant_app = obs
+        .top_apps
+        .first()
+        .map(|(n, _)| n.trim_end_matches(".exe").trim_end_matches(".EXE").to_string())
+        .unwrap_or_else(|| "PC".to_string());
+
+    let act_total = obs.today_sero_sec + obs.today_dopa_sec;
+    let balance_line = if act_total > 0 {
+        let sero_pct = ((obs.today_sero_sec as f64 / act_total as f64) * 100.0).round() as u8;
+        let dopa_pct = 100u8.saturating_sub(sero_pct);
+        format!("きょうの活動比率: セロ {sero_pct}% / ドパ {dopa_pct}%")
+    } else {
+        "きょうの活動比率: 計測開始直後".to_string()
+    };
+
+    AppShareProfile {
+        app_share_line: if app_parts.is_empty() {
+            "まだ記録が少ない".to_string()
+        } else {
+            app_parts.join(", ")
+        },
+        genre_share_line,
+        balance_line,
+        dominant_genre,
+        dominant_pct,
+        dominant_app,
+    }
+}
+
 pub fn local_fallback(obs: &AdaptionObservation) -> AdaptionAdvice {
+    let profile = build_app_share_profile(obs);
     let joined = obs
         .top_apps
         .iter()
@@ -450,6 +589,9 @@ pub fn local_fallback(obs: &AdaptionObservation) -> AdaptionAdvice {
         .collect::<Vec<_>>()
         .join(" ");
     let mut hobbies = Vec::new();
+    if profile.dominant_genre != "PC観察" && profile.dominant_genre != "その他" {
+        hobbies.push(profile.dominant_genre.to_string());
+    }
     if ["valorant", "apex", "overwatch", "cs2", "fortnite"].iter().any(|k| joined.contains(k)) {
         hobbies.push("FPS".to_string());
     }
@@ -459,20 +601,26 @@ pub fn local_fallback(obs: &AdaptionObservation) -> AdaptionAdvice {
     if ["code.exe", "cursor", "antigravity", "github", "python", "rust"].iter().any(|k| joined.contains(k)) {
         hobbies.push("コーディング".to_string());
     }
+    if ["powerpnt", "powerpoint", "winword", "excel", "notion", "figma"].iter().any(|k| joined.contains(k)) {
+        hobbies.push("資料づくり".to_string());
+    }
     if ["youtube", "tiktok", "twitch", "niconico", "shorts"].iter().any(|k| joined.contains(k)) {
         hobbies.push("動画視聴".to_string());
     }
     if hobbies.is_empty() {
         hobbies.push("PC観察".to_string());
     }
+    hobbies.dedup();
 
     let primary = hobbies[0].clone();
+    let dom_app = &profile.dominant_app;
+    let dom_pct = profile.dominant_pct;
     let mut rng = rand::rng();
 
     let dialogue = match obs.event_context.as_str() {
         "reishou" => {
             let pool = [
-                format!("😏 へー、まだ{primary}やってるんだ（笑） 必死でえらいねｗ"),
+                format!("😏 へー、{dom_app}が{dom_pct}%なんだ（笑） 必死でえらいねｗ"),
                 format!("😏 今日も{primary}に時間溶かしてるの、完成度高いね（棒）"),
                 format!("😏 おっ、{primary}ガチ勢じゃんｗ まあ無理しない方がいいよ"),
             ];
@@ -481,29 +629,55 @@ pub fn local_fallback(obs: &AdaptionObservation) -> AdaptionAdvice {
         "pet_clicked" => {
             if obs.alignment == "dopa" {
                 let pool = [
-                    format!("うおっなでんなよ！{primary}の集中切れるだろ！（もっとやって）"),
+                    format!("うおっなでんなよ！{dom_app}の集中切れるだろ！（もっとやって）"),
                     format!("くすぐってぇな！！{primary}の続きやろうぜ！！"),
-                    format!("ナデナデRTA始まった！？{primary}よりテンション上がるぜ！"),
+                    format!("ナデナデRTA始まった！？{dom_app}({dom_pct}%)よりテンション上がるぜ！"),
                 ];
                 pool[rng.random_range(0..pool.len())].clone()
             } else {
                 let pool = [
                     format!("えへへ、ありがとう！{primary}も頑張れそうだよ♪"),
-                    format!("なでなで最高〜！{primary}がはかどるね。"),
+                    format!("なでなで最高〜！{dom_app}がはかどるね。"),
                     format!("ふふ、心がぽかぽかするよ。{primary}も一歩ずつだね。"),
                 ];
                 pool[rng.random_range(0..pool.len())].clone()
             }
         }
-        _ => {
-            if obs.alignment == "dopa" {
-                format!("{primary}の刺激たまんねぇ！！もっとやろうぜ！！")
-            } else if obs.alignment == "sero" {
-                format!("{primary}いい感じだね。深呼吸して続けよう。")
-            } else {
-                format!("いまは{primary}が気になってるよ〜。")
+        _ => match profile.dominant_genre {
+            "開発" if dom_pct >= 35 => {
+                if obs.alignment == "dopa" {
+                    format!("{dom_app}が{dom_pct}%！ビルド通ったらごほうびタイムいこうぜ！！")
+                } else {
+                    format!("{dom_app}が{dom_pct}%でいいペースだね。バグも落ち着いて直そ〜。")
+                }
             }
-        }
+            "資料・創作" if dom_pct >= 35 => {
+                if obs.alignment == "dopa" {
+                    format!("{dom_app}が{dom_pct}%！サクッと終わらせて遊ぼうぜ！！")
+                } else {
+                    format!("{dom_app}({dom_pct}%)おつかれさま！いい資料になりそうだね。")
+                }
+            }
+            "ゲーム" | "動画・配信" if dom_pct >= 35 => {
+                if obs.alignment == "dopa" {
+                    format!("{dom_app}が{dom_pct}%！？刺激たまんねぇ！！もう1本いこうぜ！！")
+                } else {
+                    format!("{dom_app}が{dom_pct}%かぁ、そろそろ深呼吸してお茶でも飲む？")
+                }
+            }
+            "SNS・通話" if dom_pct >= 35 => {
+                format!("{dom_app}が{dom_pct}%だね〜 みんなと盛り上がってる？")
+            }
+            _ => {
+                if obs.alignment == "dopa" {
+                    format!("{primary}の刺激たまんねぇ！！もっとやろうぜ！！")
+                } else if obs.alignment == "sero" {
+                    format!("{primary}いい感じだね。深呼吸して続けよう。")
+                } else {
+                    format!("いまは{primary}({dom_app})が多めなんだね〜。")
+                }
+            }
+        },
     };
 
     let persona_title = if obs.alignment == "dopa" {
@@ -532,25 +706,11 @@ pub async fn fetch_adaption_advice(
         return local_fallback(obs);
     }
 
-    let top_summary = if obs.top_apps.is_empty() {
-        "まだ記録が少ない".to_string()
-    } else {
-        obs.top_apps
-            .iter()
-            .map(|(n, s)| {
-                if *s >= 60 {
-                    format!("{n}({}分)", (*s / 60).max(1))
-                } else {
-                    format!("{n}({s}秒)")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let profile = build_app_share_profile(obs);
 
     let event_hint = match obs.event_context.as_str() {
-        "pet_clicked" => "プレイヤーがキャラクターをクリックして頭をなでてくれました！なでられた嬉しさやツンデレ反応を、最近の趣味・ゲーム/作業と絡めて返してください。",
-        "reishou" => "【冷笑モード発動】達観したジト目・ニヤリ顔で、プレイヤーの今の行動や趣味・アプリ切り替えをユーモラスに冷笑する一言を返してください。dialogueの先頭に😏を付けてください。",
+        "pet_clicked" => "プレイヤーがキャラクターをクリックして頭をなでてくれました！なでられた嬉しさやツンデレ反応を、使っているアプリの割合や最近の作業/ゲームと絡めて返してください。",
+        "reishou" => "【冷笑モード発動】達観したジト目・ニヤリ顔で、プレイヤーのアプリ使用割合や今の行動をユーモラスに冷笑する一言を返してください。dialogueの先頭に😏を付けてください。",
         "look_changed" => "ドパの数値が動いて、キャラクターの見た目が変わった瞬間です。前の見た目から今の見た目に変わったことを、今の見た目の口調で一言で語ってください。",
         "app_switched" => "プレイヤーが作業・ゲームを切り替えたところです。",
         _ => "定期チェックです。",
@@ -566,7 +726,7 @@ pub async fn fetch_adaption_advice(
     };
 
     let user_prompt = format!(
-        "イベント: {event_hint}\n現在の見た目: {}{} (alignment={}, ドパの数値={})\n今の活動判定: {} (連続{}秒)\n直前の切り替え: {} -> {}\nよく使うソフト/ゲーム上位: {top_summary}{recent_hint}\nこのプレイヤーのPC生活に染まったキャラとしてJSONのみ返してください。",
+        "イベント: {event_hint}\n現在の見た目: {}{} (alignment={}, ドパの数値={})\n今の活動判定: {} (連続{}秒)\n直前の切り替え: {} -> {}\nアプリ使用割合: {}\nジャンル割合: {}\n{}\n主な傾向: {} ({}%){recent_hint}\nこのアプリ使用割合に染まったキャラとしてJSONのみ返してください。",
         obs.look_name,
         if obs.prev_look_name.is_empty() { String::new() } else { format!("（前の見た目: {}）", obs.prev_look_name) },
         obs.alignment,
@@ -575,6 +735,11 @@ pub async fn fetch_adaption_advice(
         obs.streak_sec,
         if obs.previous_app.is_empty() { "なし" } else { &obs.previous_app },
         if obs.current_app.is_empty() { "なし" } else { &obs.current_app },
+        profile.app_share_line,
+        profile.genre_share_line,
+        profile.balance_line,
+        profile.dominant_genre,
+        profile.dominant_pct,
     );
 
     let is_stack = cfg.model.starts_with("stack/") || cfg.model.starts_with("stack:");

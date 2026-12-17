@@ -13,3 +13,4 @@ desktop-tauri/node_modules/
 desktop-tauri/dist/
 desktop-tauri/src-tauri/target/
 desktop-tauri/src-tauri/gen/
+ai-training/checkpoints/

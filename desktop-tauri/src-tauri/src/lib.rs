@@ -199,6 +199,8 @@ impl AppRuntime {
                 current_app: g.last_app_label.clone(),
                 previous_app: g.prev_app_label.clone(),
                 top_apps: g.state.get_top_apps(6),
+                today_sero_sec: g.state.today_sero_sec as u64,
+                today_dopa_sec: g.state.today_dopa_sec as u64,
                 streak_sec: g.dopa_streak_sec.max(g.sero_streak_sec) as u64,
                 event_context: event_context.to_string(),
                 recent_dialogues: g.recent_dialogues.clone(),
