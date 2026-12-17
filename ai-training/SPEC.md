@@ -100,7 +100,7 @@ sero は「まんなかから来た」（look_to_sero）と「セロ極みから
 - 置き換え記号:
   - `{app}`（いまのアプリ名）は working / playing / app_switched / reishou / doparu_notice / seroru_notice でだけ使える。各場面の半分以下にする。
   - `{game}`（ユーザーが登録したゲーム名）は game_invite / game_accepted でだけ使える。
-  - `{item}`（拾ったきせかえの名前。例: ヘッドホン、どんぐりぼうし、まるメガネ。頭か顔に付けるもの）は explore_back / explore_rare / dressup でだけ使え、この3つでは必ず使う。
+  - `{item}`（拾ったきせかえの名前。例: キャップ、ねこみみ、めがね。頭か顔に付けるもの。名前はアプリの explore.rs の ITEMS と同じ）は explore_back / explore_rare / dressup でだけ使え、この3つでは必ず使う。
     名前が入るので「{item}だよ！」「{item}、にあう？」のように、どんな名前でも自然に読める形にする（「{item}をかぶる」のような、ぼうし前提の動詞は避ける）。
   - ほかの記号は使わない。
 - 探検の場面では「フォルダ」「ファイル」「デスクトップ」「パソコンの中」など、ユーザーのPCの中身を探したように読める言葉を使わない。
