@@ -14,6 +14,7 @@ import { Gift, Heart, MapPin, Sparkles, X } from "lucide-react";
 import { fetchStatus, sendAction } from "./api";
 import type { ItemSummary, LookId, PetStatus } from "./types";
 import { AdoptScreen } from "./components/AdoptScreen";
+import { DebugPanel } from "./components/DebugPanel";
 import { FocusReportModal } from "./components/FocusReportModal";
 import { PetSprite } from "./pet/PetSprite";
 import { GlassBox, useLookClock } from "./room/Glass";
@@ -24,6 +25,7 @@ import {
   getTimePhase,
   isPetSleeping,
   sleepLine,
+  type TimeOverride,
   type TimePhase,
 } from "./room/timeOfDay";
 import {
@@ -60,6 +62,9 @@ export default function App() {
   const [status, setStatus] = useState<PetStatus | null>(null);
   const [closetOpen, setClosetOpen] = useState(false);
   const [panelMode, setPanelMode] = useState<"focus" | "report" | null>(null);
+  // 開発者向けの隠しデバッグ画面（Ctrl+Shift+D で開く）と、その中の時間帯プレビュー
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [timeOverride, setTimeOverride] = useState<TimeOverride>("auto");
   const [hour, setHour] = useState(() => new Date().getHours());
   /** 部屋の下に少しだけ出すお知らせ（出かけられなかったときなど） */
   const [note, setNote] = useState<string | null>(null);
@@ -69,7 +74,7 @@ export default function App() {
     return () => clearInterval(t);
   }, []);
 
-  const phase: TimePhase = getTimePhase(hour);
+  const phase: TimePhase = timeOverride === "auto" ? getTimePhase(hour) : timeOverride;
 
   const refresh = async () => {
     const s = await fetchStatus();
@@ -87,6 +92,18 @@ export default function App() {
     const t = setTimeout(() => setNote(null), 3500);
     return () => clearTimeout(t);
   }, [note]);
+
+  // 開発者向け隠しショートカット: Ctrl+Shift+D で Debug パネルを開閉（キャラクリックでは開かない）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        setDebugOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const look: LookId = asLook(status?.look_id);
   const { a, bob } = useLookClock(look);
@@ -217,6 +234,16 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {debugOpen && status && (
+          <DebugPanel
+            status={status}
+            onStatus={setStatus}
+            onHide={() => setDebugOpen(false)}
+            timeOverride={timeOverride}
+            onTimeOverride={setTimeOverride}
+          />
+        )}
       </GlassBox>
     </div>
   );
