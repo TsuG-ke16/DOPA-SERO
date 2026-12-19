@@ -45,14 +45,17 @@
     calm: { on: true, every_sec: 600, rate: 0.75, mono: true, revert_sec: 60 },
   };
 
-  const SPEED_RATES = [1.25, 1.5, 1.75, 2, 2.5, 3];
-  const CALM_RATES = [0.5, 0.75, 1];
+  /** 速さ（倍率）の範囲。アプリの mischief.rs の YT_SPEED_MIN〜MAX / YT_CALM_MIN〜MAX と同じ */
+  const SPEED_MIN = 1.05;
+  const SPEED_MAX = 4;
+  const CALM_MIN = 0.25;
+  const CALM_MAX = 1;
 
-  /** 選択肢のどれか（小数は誤差 1e-6 まで同じとみなす）。違えば既定値 */
-  function pickNum(v, choices, fallback) {
-    if (typeof v !== "number") return fallback;
-    const hit = choices.find((c) => Math.abs(c - v) <= 1e-6);
-    return hit === undefined ? fallback : hit;
+  /** 小数第2位までに丸めて min〜max の間なら、その値。違えば既定値 */
+  function pickRate(v, min, max, fallback) {
+    if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+    const r = Math.round(v * 100) / 100;
+    return r >= min - 1e-9 && r <= max + 1e-9 ? r : fallback;
   }
 
   /** min〜max の整数（zeroOk なら 0 も）。違えば既定値 */
@@ -91,7 +94,7 @@
       speed: {
         on: pickBool(s.on, D.speed.on),
         every_sec: every(s, D.speed),
-        rate: pickNum(s.rate, SPEED_RATES, D.speed.rate),
+        rate: pickRate(s.rate, SPEED_MIN, SPEED_MAX, D.speed.rate),
         revert_sec: revert(s, D.speed),
       },
       skip: {
@@ -107,7 +110,7 @@
       calm: {
         on: pickBool(c.on, D.calm.on),
         every_sec: every(c, D.calm),
-        rate: pickNum(c.rate, CALM_RATES, D.calm.rate),
+        rate: pickRate(c.rate, CALM_MIN, CALM_MAX, D.calm.rate),
         mono: pickBool(c.mono, D.calm.mono),
         revert_sec: revert(c, D.calm),
       },

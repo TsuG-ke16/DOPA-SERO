@@ -279,7 +279,7 @@ test("やった・「やめて」どちらでも、その種類の秒数を0に�
 
 test("設定の読みとり：変な値は既定値にする", () => {
   const data = makeData();
-  data.mischief.youtube.speed = { on: true, every_sec: 9, rate: 4, revert_sec: 4 };
+  data.mischief.youtube.speed = { on: true, every_sec: 9, rate: 4.5, revert_sec: 4 };
   data.mischief.youtube.skip = { scope: "x", every_sec: 12.5 };
   data.mischief.youtube.seek = { seconds: 121 };
   const y = P.readSettings(data);
@@ -287,9 +287,14 @@ test("設定の読みとり：変な値は既定値にする", () => {
   assert.deepEqual(y.skip, { on: true, every_sec: 600, scope: "shorts" });
   assert.deepEqual(y.seek, { on: true, every_sec: 600, seconds: 5 });
   assert.equal(y.any_look, false);
-  // 範囲の中なら、そのまま。0 は「戻さない」。3倍も選べる
-  data.mischief.youtube.speed = { on: false, every_sec: 10, rate: 3, revert_sec: 0 };
-  assert.deepEqual(P.readSettings(data).speed, { on: false, every_sec: 10, rate: 3, revert_sec: 0 });
+  // 範囲の中なら、そのまま。0 は「戻さない」。数字で入れた中途半端な値も使える（倍率は小数第2位まで）
+  data.mischief.youtube.speed = { on: false, every_sec: 45, rate: 2.345, revert_sec: 0 };
+  assert.deepEqual(P.readSettings(data).speed, { on: false, every_sec: 45, rate: 2.35, revert_sec: 0 });
+  data.mischief.youtube.calm.rate = 0.2;
+  assert.equal(P.readSettings(data).calm.rate, 0.75, "0.25 より遅いのは既定値にもどす");
+  data.mischief.youtube.calm.rate = 0.3;
+  assert.equal(P.readSettings(data).calm.rate, 0.3);
+  data.mischief.youtube.calm.rate = 0.75;
   // 少しずれた小数は選択肢に合わせる
   data.mischief.youtube.calm.rate = 0.7500000001;
   assert.equal(P.readSettings(data).calm.rate, 0.75);

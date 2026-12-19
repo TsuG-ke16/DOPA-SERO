@@ -159,10 +159,12 @@ pub const YT_REVERT_MAX: u32 = 3600;
 /// 「数秒先へ飛ばす」の秒数の下限と上限
 pub const YT_SEEK_MIN: u32 = 1;
 pub const YT_SEEK_MAX: u32 = 120;
-/// 「速くする」の速さの選択肢
-pub const YT_SPEED_RATES: &[f64] = &[1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
-/// 「ゆっくり＋モノクロ」の速さの選択肢。1.0 は速さを変えない（白黒だけ）
-pub const YT_CALM_RATES: &[f64] = &[0.5, 0.75, 1.0];
+/// 「速くする」の速さ（倍率）の下限と上限。設定画面から数字でも入れられるので範囲で決める
+pub const YT_SPEED_MIN: f64 = 1.05;
+pub const YT_SPEED_MAX: f64 = 4.0;
+/// 「ゆっくり＋モノクロ」の速さの下限と上限。1.0 は速さを変えない（白黒だけ）
+pub const YT_CALM_MIN: f64 = 0.25;
+pub const YT_CALM_MAX: f64 = 1.0;
 /// 「次の動画へ」を出す場所：Shorts だけ / ふつうの動画・ホームでも
 pub const YT_SKIP_SCOPES: &[&str] = &["shorts", "all"];
 /// YouTube の種類（設定画面の並び順・「今すぐ試す」で使う）
@@ -281,14 +283,16 @@ fn yt_str(obj: &serde_json::Map<String, Value>, key: &str, cur: &str, choices: &
     }
 }
 
-/// 小数の選択肢から1つ。JSON の数は 1.25 などが少しずれて届くことがあるので、
-/// 選択肢との差が 1e-6 以内なら一致とみなし、保存するのは選択肢そのものの値にする
-fn yt_f64(obj: &serde_json::Map<String, Value>, key: &str, cur: f64, choices: &[f64], err: &str) -> Result<f64, String> {
+/// 倍率（小数）。小数第2位までに丸めてから、min〜max の間か確かめる
+/// （1.2345 のような入力は 1.23 として保存する。0.1+0.2 のような小さなずれもここで消える）
+fn yt_rate(obj: &serde_json::Map<String, Value>, key: &str, cur: f64, min: f64, max: f64, err: &str) -> Result<f64, String> {
     match obj.get(key) {
         None => Ok(cur),
         Some(x) => x
             .as_f64()
-            .and_then(|v| choices.iter().copied().find(|c| (c - v).abs() <= 1e-6))
+            .filter(|v| v.is_finite())
+            .map(|v| (v * 100.0).round() / 100.0)
+            .filter(|v| *v >= min - 1e-9 && *v <= max + 1e-9)
             .ok_or_else(|| err.to_string()),
     }
 }
@@ -339,7 +343,7 @@ pub fn parse_youtube_input(v: Option<&Value>, current: &YoutubeSettings) -> Resu
         let s = &mut yt.speed;
         s.on = yt_bool(o, "on", s.on)?;
         s.every_sec = yt_every(o, s.every_sec)?;
-        s.rate = yt_f64(o, "rate", s.rate, YT_SPEED_RATES, "速くするときの速さは 1.25倍〜3倍 から選んでね")?;
+        s.rate = yt_rate(o, "rate", s.rate, YT_SPEED_MIN, YT_SPEED_MAX, "速くするときの速さは 1.05倍〜4倍 の間で入れてね")?;
         s.revert_sec = yt_revert(o, s.revert_sec)?;
     }
     if let Some(o) = yt_sub(obj, "skip")? {
@@ -358,7 +362,7 @@ pub fn parse_youtube_input(v: Option<&Value>, current: &YoutubeSettings) -> Resu
         let s = &mut yt.calm;
         s.on = yt_bool(o, "on", s.on)?;
         s.every_sec = yt_every(o, s.every_sec)?;
-        s.rate = yt_f64(o, "rate", s.rate, YT_CALM_RATES, "ゆっくりにするときの速さは 0.5倍 / 0.75倍 / 変えない から選んでね")?;
+        s.rate = yt_rate(o, "rate", s.rate, YT_CALM_MIN, YT_CALM_MAX, "ゆっくりにするときの速さは 0.25倍〜1倍（1倍は変えない）の間で入れてね")?;
         s.mono = yt_bool(o, "mono", s.mono)?;
         s.revert_sec = yt_revert(o, s.revert_sec)?;
     }
@@ -2598,12 +2602,19 @@ mod tests {
         assert_eq!(y.skip.every_sec, 600);
         assert_eq!(y.seek.seconds, 15);
         assert!(!y.calm.mono, "書いていない calm は今のまま");
-        // 小数は少しずれて届いても選択肢に合わせる。0 は「戻さない」
+        // 小数は第2位までに丸める。0 は「戻さない」
         let v = json!({"enabled": true, "frequency": "normal", "youtube": {"calm": {"rate": 0.7500000001, "revert_sec": 0, "on": false}}});
         let (_, s) = parse_settings_input(&v, &cur).unwrap();
         assert_eq!(s.youtube.calm.rate, 0.75);
         assert_eq!(s.youtube.calm.revert_sec, 0);
         assert!(!s.youtube.calm.on);
+        // 数字で入れた中途半端な値も、範囲の中なら受け付ける
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": {"speed": {"rate": 1.2345, "every_sec": 45, "revert_sec": 7}, "seek": {"seconds": 7}}});
+        let y = parse_settings_input(&v, &cur).unwrap().1.youtube;
+        assert_eq!((y.speed.rate, y.speed.every_sec, y.speed.revert_sec, y.seek.seconds), (1.23, 45, 7, 7));
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": {"speed": {"rate": 4.0}, "calm": {"rate": 0.25}}});
+        let y = parse_settings_input(&v, &cur).unwrap().1.youtube;
+        assert_eq!((y.speed.rate, y.calm.rate), (4.0, 0.25));
         // 1.0（速さを変えない）も選べる。範囲の端も受け付ける
         let v = json!({"enabled": true, "frequency": "normal", "youtube": {
             "calm": {"rate": 1.0, "every_sec": 3600, "revert_sec": 5},
@@ -2623,9 +2634,12 @@ mod tests {
             let v = json!({"enabled": true, "frequency": "normal", "youtube": yt});
             parse_settings_input(&v, &cur)
         };
-        assert!(bad(json!({"speed": {"rate": 4.0}})).is_err());
+        assert!(bad(json!({"speed": {"rate": 4.1}})).is_err());
+        assert!(bad(json!({"speed": {"rate": 1.0}})).is_err(), "速くするのに 1倍 は意味がない");
         assert!(bad(json!({"speed": {"rate": 0.75}})).is_err(), "速くするのに 0.75 は選べない");
-        assert!(bad(json!({"calm": {"rate": 2.0}})).is_err());
+        assert!(bad(json!({"calm": {"rate": 1.2}})).is_err());
+        assert!(bad(json!({"calm": {"rate": 0.2}})).is_err());
+        assert!(bad(json!({"speed": {"rate": "2"}})).is_err());
         assert!(bad(json!({"speed": {"every_sec": 9}})).is_err(), "予告より短い間隔はだめ");
         assert!(bad(json!({"speed": {"every_sec": 0}})).is_err());
         assert!(bad(json!({"calm": {"every_sec": 3601}})).is_err());
@@ -2641,8 +2655,8 @@ mod tests {
         assert!(bad(json!({"speed": true})).is_err());
         assert!(bad(json!("on")).is_err());
         // エラーは日本語でそのまま画面に出す
-        let e = bad(json!({"speed": {"rate": 4.0}})).unwrap_err();
-        assert!(e.contains("3倍"), "{e}");
+        let e = bad(json!({"speed": {"rate": 5.0}})).unwrap_err();
+        assert!(e.contains("4倍"), "{e}");
     }
 
     #[test]

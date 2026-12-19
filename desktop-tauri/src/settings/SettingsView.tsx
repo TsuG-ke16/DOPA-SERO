@@ -34,7 +34,7 @@ import {
   YT_SEEK_SECONDS,
   YT_SKIP_SCOPES,
   YT_SPEED_RATES,
-  withCurrent,
+  YT_LIMITS,
 } from "../components/mischiefKinds";
 import { GlassBox, useLookClock } from "../room/Glass";
 import { FONT_UI, INK, INK_SUB, asLook, settingsGlass } from "../room/theme";
@@ -356,14 +356,6 @@ function MischiefRows({
   );
 }
 
-/** 秒数を「10秒」「1分」「1分30秒」のように */
-function secText(sec: number): string {
-  if (sec < 60) return `${sec}秒`;
-  const m = Math.floor(sec / 60);
-  const r = sec % 60;
-  return r ? `${m}分${r}秒` : `${m}分`;
-}
-
 /**
  * YouTube でのちょっかい（Chrome拡張がページの中で予告してから動かす）。
  * 種類がオンのときだけ細かい行を出す。種類ごとに「今すぐ試す」で1回だけ出せる（撮影のとき用）
@@ -397,27 +389,29 @@ function YoutubeRows({
     }
   };
 
-  // 細かい行（字下げ2段、選ぶボタンは長いので下の段に出す）
-  const every = (id: YoutubeKind) => (
-    <Row label="間隔" desc="YouTube を見ている時間で数えます" indent={2} stack>
-      <Seg
-        options={withCurrent(YT_EVERY, String(yt[id].every_sec), (v) => secText(Number(v)))}
-        value={String(yt[id].every_sec)}
-        disabled={busy}
-        onChange={(v) => save({ [id]: { every_sec: Number(v) } })}
-      />
+  /**
+   * 細かい行1つ（字下げ2段、下の段に出す）。よく使う値はボタンで、それ以外は右の欄に数字で入れる。
+   * ボタンに無い値を入れたときは、どのボタンも選ばれていない見え方になり、数字の欄に今の値が出る
+   */
+  const numRow = (
+    label: string,
+    desc: string | undefined,
+    options: [string, string][],
+    value: number,
+    limit: (typeof YT_LIMITS)[keyof typeof YT_LIMITS],
+    onSave: (v: number) => void,
+  ) => (
+    <Row label={label} desc={desc} indent={2} stack>
+      <div className="flex flex-wrap items-center gap-2">
+        <Seg options={options} value={String(value)} disabled={busy} onChange={(v) => onSave(Number(v))} />
+        <NumberInput value={value} limit={limit} disabled={busy} onCommit={onSave} onError={fail} />
+      </div>
     </Row>
   );
-  const revert = (id: "speed" | "calm") => (
-    <Row label="元に戻す" indent={2} stack>
-      <Seg
-        options={withCurrent(YT_REVERT, String(yt[id].revert_sec), (v) => secText(Number(v)))}
-        value={String(yt[id].revert_sec)}
-        disabled={busy}
-        onChange={(v) => save({ [id]: { revert_sec: Number(v) } })}
-      />
-    </Row>
-  );
+  const every = (id: YoutubeKind) =>
+    numRow("間隔", "YouTube を見ている時間で数えます", YT_EVERY, yt[id].every_sec, YT_LIMITS.every, (v) => save({ [id]: { every_sec: v } }));
+  const revert = (id: "speed" | "calm") =>
+    numRow("元に戻す", "0秒にすると戻しません", YT_REVERT, yt[id].revert_sec, YT_LIMITS.revert, (v) => save({ [id]: { revert_sec: v } }));
 
   const kindRow = (id: YoutubeKind) => {
     const k = YOUTUBE_KINDS.find((x) => x.id === id)!;
@@ -448,14 +442,7 @@ function YoutubeRows({
         {yt.speed.on && (
           <>
             {every("speed")}
-            <Row label="速さ" indent={2} stack>
-              <Seg
-                options={withCurrent(YT_SPEED_RATES, String(yt.speed.rate), (v) => `${v}倍`)}
-                value={String(yt.speed.rate)}
-                disabled={busy}
-                onChange={(v) => save({ speed: { rate: Number(v) } })}
-              />
-            </Row>
+            {numRow("速さ", undefined, YT_SPEED_RATES, yt.speed.rate, YT_LIMITS.speedRate, (v) => save({ speed: { rate: v } }))}
             {revert("speed")}
           </>
         )}
@@ -472,28 +459,14 @@ function YoutubeRows({
         {yt.seek.on && (
           <>
             {every("seek")}
-            <Row label="とばす秒数" indent={2} stack>
-              <Seg
-                options={withCurrent(YT_SEEK_SECONDS, String(yt.seek.seconds), (v) => `${v}秒`)}
-                value={String(yt.seek.seconds)}
-                disabled={busy}
-                onChange={(v) => save({ seek: { seconds: Number(v) } })}
-              />
-            </Row>
+            {numRow("とばす秒数", undefined, YT_SEEK_SECONDS, yt.seek.seconds, YT_LIMITS.seek, (v) => save({ seek: { seconds: v } }))}
           </>
         )}
         {kindRow("calm")}
         {yt.calm.on && (
           <>
             {every("calm")}
-            <Row label="速さ" indent={2} stack>
-              <Seg
-                options={withCurrent(YT_CALM_RATES, String(yt.calm.rate), (v) => `${v}倍`)}
-                value={String(yt.calm.rate)}
-                disabled={busy}
-                onChange={(v) => save({ calm: { rate: Number(v) } })}
-              />
-            </Row>
+            {numRow("速さ", "1倍にすると速さは変えません", YT_CALM_RATES, yt.calm.rate, YT_LIMITS.calmRate, (v) => save({ calm: { rate: v } }))}
             <Row label="白黒" indent={2}>
               <Switch on={yt.calm.mono} label="白黒" disabled={busy} onChange={(mono) => save({ calm: { mono } })} />
             </Row>
@@ -935,6 +908,72 @@ function SmallButton({
     >
       {children}
     </button>
+  );
+}
+
+/**
+ * 数字を入れる小さな欄（右に単位）。打っている間は保存せず、Enter か欄から出たときに確かめて保存する。
+ * 範囲の外・数字でないときは、わけを出して元の値にもどす（Rust 側でも同じ範囲で確かめている）
+ */
+function NumberInput({
+  value,
+  limit,
+  disabled,
+  onCommit,
+  onError,
+}: {
+  value: number;
+  limit: { min: number; max: number; unit: string; decimals: number; zeroOk?: boolean; hint: string };
+  disabled?: boolean;
+  onCommit: (v: number) => void;
+  onError: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  // 保存できた・ボタンで変えたなど、外から値が変わったら欄も合わせる
+  useEffect(() => setDraft(String(value)), [value]);
+
+  const commit = () => {
+    const text = draft.trim();
+    if (text === String(value)) return;
+    const n = Number(text);
+    const f = 10 ** limit.decimals;
+    const v = Math.round(n * f) / f;
+    const ok = text !== "" && Number.isFinite(n) && ((limit.zeroOk && v === 0) || (v >= limit.min && v <= limit.max));
+    if (!ok) {
+      onError(limit.hint);
+      setDraft(String(value));
+      return;
+    }
+    setDraft(String(v));
+    if (v !== value) onCommit(v);
+  };
+
+  return (
+    <span className="inline-flex items-center gap-1">
+      <input
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        spellCheck={false}
+        value={draft}
+        disabled={disabled}
+        aria-label={limit.hint}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "Escape") {
+            setDraft(String(value));
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        className="px-2 py-1 rounded-xl text-[12px] text-right font-bold outline-none focus:ring-2 focus:ring-[#e2337d]/40 disabled:opacity-50"
+        style={{ width: 56, background: "#fff", color: INK, boxShadow: "inset 0 0 0 1px rgba(36, 28, 58, 0.15)" }}
+      />
+      <span className="text-[11px] font-bold" style={{ color: INK_SUB }}>
+        {limit.unit}
+      </span>
+    </span>
   );
 }
 

@@ -99,9 +99,13 @@ export const YT_SKIP_SCOPES: [YoutubeSettings["skip"]["scope"], string][] = [
 ];
 
 /**
- * 今の値が選択肢に無いとき（ほかの方法で保存した値など）は、選択肢の後ろに足して表示する。
- * こうしておけば、どのボタンも選ばれていない、という見え方にならない
+ * 数字で入れるときの範囲。Rust の mischief.rs（YT_EVERY_MIN など）と同じにしてある。
+ * decimals は小数の桁数（倍率は第2位まで、秒は整数）、zeroOk は 0（戻さない）も受け付けるか、hint はまちがえたときの文
  */
-export function withCurrent(options: [string, string][], value: string, label: (v: string) => string): [string, string][] {
-  return options.some(([v]) => v === value) ? options : [...options, [value, label(value)]];
-}
+export const YT_LIMITS = {
+  every: { min: 10, max: 3600, unit: "秒", decimals: 0, hint: "間隔は 10〜3600 秒の間で入れてね" },
+  revert: { min: 5, max: 3600, unit: "秒", decimals: 0, zeroOk: true, hint: "元に戻すまでは 0（戻さない）か 5〜3600 秒で入れてね" },
+  seek: { min: 1, max: 120, unit: "秒", decimals: 0, hint: "とばす秒数は 1〜120 秒の間で入れてね" },
+  speedRate: { min: 1.05, max: 4, unit: "倍", decimals: 2, hint: "速くするときの速さは 1.05〜4 倍の間で入れてね" },
+  calmRate: { min: 0.25, max: 1, unit: "倍", decimals: 2, hint: "ゆっくりの速さは 0.25〜1 倍の間で入れてね" },
+} as const;
