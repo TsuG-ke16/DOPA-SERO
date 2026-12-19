@@ -1532,6 +1532,38 @@ fn clamp_webview_to_work_area(win: &tauri::WebviewWindow) {
     }
 }
 
+/// ×ボタン以外で閉じられたときの後片付け（on_window_event から別スレッドで呼ぶ）。
+/// 部屋の ✕（App.tsx の closeWindow）と同じ動きにする。ただし確認画面のときだけは ✕ とちがう。
+/// - 確認画面（まだ飼っていない）の部屋：アプリごと終わる（✕ は最小化）。前からこの動き。
+///   このときミニバーは隠れているので、部屋だけ消すと画面に何も無いのにプロセスだけ残ってしまう
+/// - 小さい部屋（ミニバー）が出ている：部屋を隠す（小さい部屋から開ける）
+/// - 小さい部屋が出ていない：最小化する（消すと、どこからも開けなくなるので）
+/// - 設定ウィンドウ：隠すだけ（歯車でまた開ける）
+fn handle_close_request(app: &tauri::AppHandle, label: &str) {
+    let Some(win) = app.get_webview_window(label) else {
+        return;
+    };
+    if label == "settings" {
+        let _ = win.hide();
+        return;
+    }
+    // ロックは中身をコピーする間だけ持つ（持ったままウィンドウを動かさない）。
+    // ロックが壊れて読めないときは最小化にする（隠すと、ミニバーがオフならどこからも戻せないため）
+    let (adopted, show_taskbar) = app
+        .state::<Arc<AppRuntime>>()
+        .inner
+        .lock()
+        .map(|g| (g.state.adopted, g.state.show_taskbar))
+        .unwrap_or((true, false));
+    if !adopted {
+        app.exit(0);
+    } else if show_taskbar {
+        let _ = win.hide();
+    } else {
+        let _ = win.minimize();
+    }
+}
+
 /// Windows のドラッグ移動ループ中は Moved 内の set_position がマウス位置に上書きされるため、
 /// 最後の Moved から 120ms 後（ドラッグ終了後）にも確実にタスクバーの上へ押し戻す。
 static LAST_MOVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1613,38 +1645,20 @@ pub fn run() {
             set_custom_skins_enabled
         ])
         .on_window_event(|win, event| {
-            // 確認画面（まだ飼っていない）のときに main が閉じられたら、アプリごと終わる。
-            // このときミニバー（taskbar）は隠れているので、main だけ閉じると
-            // 画面に何も無いのにプロセスだけ残ってしまうため
-            if win.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    let (adopted, show_taskbar) = win
-                        .app_handle()
-                        .state::<Arc<AppRuntime>>()
-                        .inner
-                        .lock()
-                        .map(|g| (g.state.adopted, g.state.show_taskbar))
-                        .unwrap_or((true, true));
-                    if !adopted {
-                        win.app_handle().exit(0);
-                        return;
-                    }
-                    // Alt+F4 などで閉じられても消さない（消すと、小さい部屋から開けなくなる）。
-                    // 小さい部屋が出ていれば隠し、出ていなければ最小化する（部屋の ✕ と同じ）
-                    api.prevent_close();
-                    if show_taskbar {
-                        let _ = win.hide();
-                    } else {
-                        let _ = win.minimize();
-                    }
-                    return;
-                }
-            }
-            // 設定ウィンドウは閉じても消さずに隠す（歯車でまた開けるように）
-            if win.label() == "settings" {
+            // ×ボタン以外（Alt+F4・タスクバーの「ウィンドウを閉じる」など）で閉じられたとき。
+            // ここ（閉じる知らせの処理の最中）では「閉じるのを止める」だけにして、すぐ返す。
+            // 前はこの中でその場で隠していて、×以外で閉じるとアプリ全体が固まっていた。
+            // 隠す・最小化する・終わるは、×ボタン（JS の hide）と同じように別スレッドから頼む。
+            // 別スレッドから頼むと、閉じる知らせの処理が終わってから順番に実行される。
+            // （run_on_main_thread は使わない。メインスレッドから呼ぶとその場で実行されて、元に戻ってしまう）
+            if win.label() == "main" || win.label() == "settings" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = win.hide();
+                    let app = win.app_handle().clone();
+                    let label = win.label().to_string();
+                    tauri::async_runtime::spawn(async move {
+                        handle_close_request(&app, &label);
+                    });
                     return;
                 }
             }
