@@ -211,6 +211,58 @@ export interface GameEntry {
   target: string;
 }
 
+/** ドパ寄りのとき、再生中の動画を速くする */
+export interface YoutubeSpeedSettings {
+  on: boolean;
+  /** 間隔の秒数（YouTube を見ている時間で数える）。10〜3600 */
+  every_sec: number;
+  /** 1.25 | 1.5 | 1.75 | 2 | 2.5 | 3 */
+  rate: number;
+  /** 元に戻すまでの秒数。0 は戻さない。それ以外は 5〜3600 */
+  revert_sec: number;
+}
+
+/** ドパ寄りのとき、Shorts で次の動画へ（"all" ならふつうの動画・ホームでもおすすめを開く） */
+export interface YoutubeSkipSettings {
+  on: boolean;
+  every_sec: number;
+  scope: "shorts" | "all";
+}
+
+/** ドパ寄りのとき、再生中の動画を数秒先へとばす */
+export interface YoutubeSeekSettings {
+  on: boolean;
+  every_sec: number;
+  /** とばす秒数。1〜120 */
+  seconds: number;
+}
+
+/** セロ寄りのとき、ゆっくり再生＋モノクロ */
+export interface YoutubeCalmSettings {
+  on: boolean;
+  every_sec: number;
+  /** 0.5 | 0.75 | 1（1 は速さを変えない） */
+  rate: number;
+  /** 画面を白黒にする */
+  mono: boolean;
+  /** 元に戻すまでの秒数。0 は戻さない。それ以外は 5〜3600 */
+  revert_sec: number;
+}
+
+export type YoutubeKind = "speed" | "skip" | "seek" | "calm";
+
+/** status.mischief.youtube の中身（Rust の mischief.rs の YoutubeSettings と同じ形） */
+export interface YoutubeSettings {
+  /** YouTube でもちょっかいを出すか（Chrome拡張を入れているときだけ効く） */
+  enabled: boolean;
+  /** 見た目（ドパ寄り・セロ寄り）に関係なく出す */
+  any_look: boolean;
+  speed: YoutubeSpeedSettings;
+  skip: YoutubeSkipSettings;
+  seek: YoutubeSeekSettings;
+  calm: YoutubeCalmSettings;
+}
+
 /** status.mischief の中身（save_mischief_settings の戻り値も同じ形） */
 export interface MischiefStatus {
   /** 全体のオン/オフ（= frenemy_enabled） */
@@ -236,6 +288,8 @@ export interface MischiefStatus {
   } | null;
   /** ドパる・セロるした回数（= frenemy_count） */
   count: number;
+  /** YouTube でのちょっかいの設定。古いアプリの status には無い */
+  youtube?: YoutubeSettings;
 }
 
 /** 吹き出しのボタン。id はそのまま bubble_answer の choice として送る */

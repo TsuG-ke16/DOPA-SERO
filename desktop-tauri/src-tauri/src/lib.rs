@@ -30,6 +30,7 @@ use crate::adaption::{
 use crate::desktop_pet::DesktopPetCtl;
 use crate::mischief::{
     is_meeting_app, is_windows_abs_path, parse_settings_input, validate_game, GameEntry, MischiefEngine, TickCtx,
+    YT_KINDS,
 };
 use crate::explore::{EXPLORE_COST_PT, EXPLORE_TRIP_SEC, ITEMS};
 use crate::look::LOOKS;
@@ -1203,7 +1204,8 @@ fn debug_reset_adoption(
 }
 
 /// 設定タブの「ドパる・セロる」の保存。JS: invoke("save_mischief_settings", { settings })
-/// settings = { enabled, frequency, kinds: {id: bool…}, game: {name, target} | null }
+/// settings = { enabled, frequency, kinds: {id: bool…}, game: {name, target} | null, youtube?: {…} }
+/// youtube は書いたところだけ上書き（無ければ今のまま）。中身は mischief.rs の YoutubeSettings
 /// 戻り値は status の "mischief" と同じ形
 #[tauri::command]
 fn save_mischief_settings(runtime: tauri::State<'_, Arc<AppRuntime>>, settings: Value) -> Result<Value, String> {
@@ -1228,6 +1230,21 @@ fn save_mischief_settings(runtime: tauri::State<'_, Arc<AppRuntime>>, settings: 
     g.state.save(&p);
     let summary = g.mischief.status_json(&g.state.mischief, g.state.frenemy_enabled, &g.state.gauges, g.state.frenemy_count);
     Ok(summary)
+}
+
+/// 設定ウィンドウの YouTube の「今すぐ試す」。JS: invoke("try_youtube_mischief", { kind })
+/// kind は "speed" | "skip" | "seek" | "calm"。Chrome拡張に yt_command（action "yt_try:種類"）で合図を出す。
+/// 拡張は、間隔や見た目に関係なく、予告から始めて今の設定どおりに1回だけやる（撮影のとき用）。
+/// HTTP（ブラウザのページからも届く）では受けないよう、Tauri コマンドにしている
+#[tauri::command]
+fn try_youtube_mischief(runtime: tauri::State<'_, Arc<AppRuntime>>, kind: String) -> Result<(), String> {
+    if !YT_KINDS.contains(&kind.as_str()) {
+        return Err(format!("知らない種類です: {kind}"));
+    }
+    let mut g = runtime.inner.lock().unwrap();
+    g.yt_cmd_id += 1;
+    g.yt_cmd_action = format!("yt_try:{kind}");
+    Ok(())
 }
 
 /// 設定タブが、登録したゲームの名前と起動先を読むためのコマンド。JS: invoke("get_mischief_game")
@@ -1633,6 +1650,7 @@ pub fn run() {
             debug_reset_adoption,
             save_mischief_settings,
             get_mischief_game,
+            try_youtube_mischief,
             bubble_answer,
             debug_mischief,
             open_settings_window,

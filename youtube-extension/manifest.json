@@ -25,6 +25,7 @@
         "*://*.youtube.com/*"
       ],
       "js": [
+        "yt-pranks.js",
         "content.js"
       ],
       "css": [

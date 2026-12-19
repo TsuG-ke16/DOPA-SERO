@@ -1,12 +1,40 @@
 const POLL_MS = 1000;
 
-// 動画の速さを変える・次の動画へ進む、はアプリの Debug タブのボタン（yt_command）で
-// 手動で送ったときだけ動かす。前は「ドパ寄りなら予告なしで自動で」やっていたが、
-// 「勝手に開かない・予告なしで操作しない」という方針に反するので、自動の部分は消した。
+// 速くする・次の動画へ・数秒とばす・ゆっくり＋モノクロ（YouTube でのドパる・セロる）。
+// いつ予告するかは yt-pranks.js（DopaYtPranks）が決める。ここはページの中で予告を出して、
+// 3秒たったら実行し、設定の秒数がたったら元にもどすところを受けもつ。
+// やる前に必ずページの中で予告して、「やめて」で止められるようにする（予告なしでは動かさない）。
+// 設定ウィンドウの「今すぐ試す」（yt_command の "yt_try:種類"）は、間隔や見た目に関係なく、予告から1回やる。
+// 古い Debug 画面のボタン（speed_2x など）から送られたときだけは、予告なしですぐ実行する。
+const P = globalThis.DopaYtPranks;
+const DOPA_PINK = "#EC4899";
+const SERO_GREEN = "#10B981";
+
 let lastHandledCmdId = null;
 let toastTimer = null;
+/** 最後に読んだ status の中身（つながっていなければ null）。予告の途中で様子を見直すのに使う */
+let lastData = null;
+/** 視聴秒数などの入れもの（ページを開いているあいだ続く。YouTube はページを移ってもここは消えない） */
+const pranks = P.createState(Math.random);
+/** いま出している予告 { kind, forced, el, countEl, left, timer }（無ければ null） */
+let notice = null;
+/**
+ * 「今すぐ試す」の待ち { kind, until }。押したときに YouTube のタブが見えていなければ、
+ * 10秒のあいだに見えるようになったら始める（アプリの設定ウィンドウから Chrome に切りかえる時間）
+ */
+let pendingTry = null;
+const TRY_WAIT_SEC = 10;
+/**
+ * 元にもどす予約。speed / calm それぞれ
+ * { video, setRate, prevRate, mono, timer }（無ければ null）
+ */
+const applied = { speed: null, calm: null };
 
-function notifyTaskbarPet(message, accent = "#EC4899") {
+function nowSec() {
+  return Date.now() / 1000;
+}
+
+function notifyTaskbarPet(message, accent = DOPA_PINK) {
   try {
     chrome.runtime.sendMessage({
       type: "NOTIFY_PET_EVENT",
@@ -18,18 +46,29 @@ function notifyTaskbarPet(message, accent = "#EC4899") {
   }
 }
 
-function showMiniToast(text) {
-  // Speak from the taskbar Dopagaki bubble!
-  notifyTaskbarPet(text);
+/**
+ * トーストや予告を入れる場所。YouTube を全画面で見ているときは、body に入れても見えないので、
+ * 全画面になっている要素（プレーヤー）の中に入れる
+ */
+function overlayParent() {
+  return document.fullscreenElement || document.body;
+}
 
-  if (!document.body) return;
+function showMiniToast(text, accent = DOPA_PINK) {
+  // Speak from the taskbar Dopagaki bubble!
+  notifyTaskbarPet(text, accent);
+
+  const parent = overlayParent();
+  if (!parent) return;
   let el = document.getElementById("dopa-gaki-mini-toast");
   if (!el) {
     el = document.createElement("div");
     el.id = "dopa-gaki-mini-toast";
-    document.body.appendChild(el);
   }
+  if (el.parentNode !== parent) parent.appendChild(el);
   el.textContent = text;
+  // セロガキのときは、ふちをみどりにする
+  el.classList.toggle("sero", accent === SERO_GREEN);
   el.classList.add("show");
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -44,30 +83,250 @@ function getActiveVideo() {
   return videos.find((v) => v.readyState > 0) || videos[0] || null;
 }
 
-function triggerSeroCalm(fromDebug = false) {
-  document.documentElement.classList.add("sero-calm-mono");
+/** yt-pranks.js にわたす「ページの様子」 */
+function pageEnv() {
   const video = getActiveVideo();
-  if (video) {
-    video.playbackRate = 0.75;
-    notifyTaskbarPet("🌿 刺激が強いから 0.75倍速＆モノクロ にしといたよ〜", "#10B981");
-  } else if (fromDebug) {
-    notifyTaskbarPet("🌿 落ち着くように YouTube をモノクロにしといたよ〜", "#10B981");
-  }
-  return true;
+  const path = location.pathname;
+  return {
+    visible: document.visibilityState === "visible",
+    playing: Boolean(video && !video.paused && !video.ended && video.readyState >= 2),
+    currentRate: video ? video.playbackRate : 1,
+    // 動画の残りの秒数（長さが分からない・ライブなどは 0 にして、「とばす」を出さない）
+    remainingSec: video && Number.isFinite(video.duration) ? Math.max(0, video.duration - video.currentTime) : 0,
+    isShorts: path.startsWith("/shorts"),
+    isWatch: path.startsWith("/watch"),
+    isHome: path === "/",
+    mono: document.documentElement.classList.contains("sero-calm-mono"),
+  };
 }
 
-function triggerSpeed2x(fromDebug = false) {
+// ───────── 実行と、元にもどす ─────────
+
+/**
+ * 元にもどす。動画の要素がページから外れていたら（ページを移って入れかわった）、速さはさわらない。
+ * ユーザーが自分で速さを変えていたら（こちらが設定した速さのままでなければ）、それも残す
+ */
+function revert(slot, quiet = false) {
+  const a = applied[slot];
+  if (!a) return;
+  applied[slot] = null;
+  if (a.timer) clearTimeout(a.timer);
+  let changed = false;
+  if (a.video && a.setRate !== null && a.video.isConnected && Math.abs(a.video.playbackRate - a.setRate) < 1e-3) {
+    a.video.playbackRate = a.prevRate;
+    changed = true;
+  }
+  // 白黒は、こちらが付けたときだけ外す
+  const root = document.documentElement;
+  if (a.mono && root.classList.contains("sero-calm-mono")) {
+    root.classList.remove("sero-calm-mono");
+    changed = true;
+  }
+  if (changed && !quiet) {
+    if (slot === "calm") showMiniToast("🌿 セロガキ「もとにもどしといたよ〜」", SERO_GREEN);
+    else showMiniToast("⚡ ドパガキ「しょうがないから、速さもどしてやるよ」");
+  }
+}
+
+/**
+ * revert_sec 秒あとに元にもどす予約をする（0 なら戻さない）。
+ * 「やり終えた」（onEnd）は元にもどすのを待たずにすぐ知らせる。
+ * 待つと、元にもどすまでのあいだ、ほかの種類（次の動画へ など）まで出せなくなるため
+ */
+function keepForRevert(slot, rec, revertSec, onEnd) {
+  if (revertSec > 0) {
+    rec.timer = setTimeout(() => revert(slot), revertSec * 1000);
+    applied[slot] = rec;
+  }
+  if (onEnd) onEnd();
+}
+
+/** 速くする。前の予約が残っていたら先にだまって元にもどしてから（元の速さを覚えなおすため） */
+function runSpeed(yt, onEnd, fromDebug) {
+  revert("speed", true);
   const video = getActiveVideo();
   if (!video) {
     if (fromDebug) showMiniToast("⚡ 再生中の動画が見つからないよ！");
     return false;
   }
-  if (!fromDebug && video.playbackRate >= 2.0) {
+  const rate = yt.speed.rate;
+  const rec = { video, setRate: rate, prevRate: video.playbackRate, mono: false, timer: null };
+  video.playbackRate = rate;
+  showMiniToast(`⚡ ドパガキが ${P.rateText(rate)} にしたよ！！`);
+  keepForRevert("speed", rec, yt.speed.revert_sec, onEnd);
+  return true;
+}
+
+/** ゆっくり＋モノクロ。速さを「変えない」なら白黒だけ、白黒オフなら速さだけ */
+function runCalm(yt, onEnd, fromDebug) {
+  revert("calm", true);
+  const root = document.documentElement;
+  const video = getActiveVideo();
+  const rec = { video: null, setRate: null, prevRate: null, mono: false, timer: null };
+  if (yt.calm.rate < 1 && video) {
+    rec.video = video;
+    rec.prevRate = video.playbackRate;
+    rec.setRate = yt.calm.rate;
+    video.playbackRate = yt.calm.rate;
+  }
+  if (yt.calm.mono && !root.classList.contains("sero-calm-mono")) {
+    root.classList.add("sero-calm-mono");
+    rec.mono = true;
+  }
+  if (rec.setRate === null && !rec.mono) {
+    if (fromDebug) showMiniToast("🌿 いまは変えるところがないみたい", SERO_GREEN);
     return false;
   }
-  video.playbackRate = 2.0;
-  showMiniToast("⚡ ドパガキが 2.0x 倍速 にしたよ！！");
+  const msg =
+    rec.setRate !== null && rec.mono
+      ? `🌿 刺激が強いから ${P.rateText(rec.setRate)}＆モノクロ にしといたよ〜`
+      : rec.setRate !== null
+        ? `🌿 刺激が強いから ${P.rateText(rec.setRate)} にしといたよ〜`
+        : "🌿 落ち着くように YouTube をモノクロにしといたよ〜";
+  showMiniToast(msg, SERO_GREEN);
+  keepForRevert("calm", rec, yt.calm.revert_sec, onEnd);
   return true;
+}
+
+/** 数秒先へとばす。終わりの0.5秒手前より先には行かない */
+function runSeek(yt, onEnd, fromDebug) {
+  const video = getActiveVideo();
+  if (!video || !Number.isFinite(video.duration)) {
+    if (fromDebug) showMiniToast("⚡ とばせる動画が見つからないよ！");
+    return false;
+  }
+  const sec = yt.seek.seconds;
+  video.currentTime = Math.min(Math.max(0, video.duration - 0.5), video.currentTime + sec);
+  showMiniToast(`⚡ ドパガキが ${sec}秒 とばしたよ！！`);
+  if (onEnd) onEnd();
+  return true;
+}
+
+/**
+ * 次の動画へ。「Shortsだけ」の設定なら、Shorts 以外ではおすすめを開かない。
+ * 「今すぐ試す」（tryRun）でも場所の設定は守り、Shorts を開いてね、と知らせる（古い Debug のボタンは別）
+ */
+function runSkip(yt, onEnd, fromDebug, tryRun = false) {
+  if (yt.skip.scope === "shorts" && !isShortsPage()) {
+    if (tryRun) {
+      showMiniToast("⚡ 「Shortsだけ」の設定だから、Shorts を開いて試してね");
+      return false;
+    }
+    if (!fromDebug) return false;
+  }
+  const ok = triggerScrollOrRecommend(fromDebug);
+  if (ok && onEnd) onEnd();
+  return ok;
+}
+
+/**
+ * kind を実行する。onEnd はやり終えたときに1回だけ呼ばれる（元にもどすのは待たない。Debug からは null）。
+ * fromDebug（古い Debug のボタン・「今すぐ試す」）なら、できなかったわけを吹き出しで知らせる
+ */
+function runPrank(kind, yt, onEnd, fromDebug = false, tryRun = false) {
+  if (kind === "speed") return runSpeed(yt, onEnd, fromDebug);
+  if (kind === "calm") return runCalm(yt, onEnd, fromDebug);
+  if (kind === "seek") return runSeek(yt, onEnd, fromDebug);
+  return runSkip(yt, onEnd, fromDebug, tryRun);
+}
+
+// ───────── 予告 ─────────
+
+function closeNotice() {
+  if (!notice) return;
+  clearInterval(notice.timer);
+  notice.el.remove();
+  notice = null;
+}
+
+function renderNoticeCount() {
+  if (notice) notice.countEl.textContent = `（${notice.left}）`;
+}
+
+/** ページの中に予告を出して、カウントダウンを始める。forced は「今すぐ試す」 */
+function startNotice(kind, data, env, forced = false) {
+  const yt = P.readSettings(data) || (forced ? P.DEFAULTS : null);
+  if (!yt || !document.body) return;
+  P.begin(pranks, kind);
+  const side = P.sideOf(kind);
+  const accent = side === "sero" ? SERO_GREEN : DOPA_PINK;
+  const text = P.noticeText(kind, yt, env);
+  // デスクトップのキャラの吹き出しにも同じ予告を出す
+  notifyTaskbarPet(text, accent);
+
+  const el = document.createElement("div");
+  el.id = "dopa-gaki-notice";
+  if (side === "sero") el.classList.add("sero");
+  const msg = document.createElement("span");
+  msg.textContent = text;
+  const countEl = document.createElement("span");
+  countEl.className = "dopa-gaki-notice-count";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "やめて";
+  btn.addEventListener("click", declineNotice);
+  el.append(msg, countEl, btn);
+  overlayParent().appendChild(el);
+  requestAnimationFrame(() => el.classList.add("show"));
+
+  notice = { kind, forced, el, countEl, left: P.NOTICE_SEC, timer: setInterval(countDown, 1000) };
+  renderNoticeCount();
+}
+
+function countDown() {
+  if (!notice) return;
+  notice.left -= 1;
+  if (notice.left > 0) {
+    renderNoticeCount();
+    return;
+  }
+  const kind = notice.kind;
+  const forced = notice.forced;
+  closeNotice();
+  // 予告のあいだに様子が変わっていたら（集中モード・ページを移った など）、やらずにやめる。
+  // 「今すぐ試す」はこの確かめをしない（できなければ runPrank がわけを知らせる）
+  if (!forced && !P.allowed(kind, lastData, pageEnv())) {
+    P.abort(pranks, nowSec());
+    return;
+  }
+  const yt = P.readSettings(lastData) || P.DEFAULTS;
+  const ok = runPrank(kind, yt, () => P.finish(pranks, kind, nowSec(), Math.random), forced, forced);
+  if (!ok) P.abort(pranks, nowSec());
+}
+
+/** 「やめて」を押した。取り消して、ひとこと返事をする */
+function declineNotice() {
+  if (!notice) return;
+  const kind = notice.kind;
+  closeNotice();
+  P.finish(pranks, kind, nowSec(), Math.random);
+  showMiniToast(P.declineText(kind), P.sideOf(kind) === "sero" ? SERO_GREEN : DOPA_PINK);
+}
+
+/** 毎秒：視聴秒数を数えて、予告を始めるか決める。予告中にだめな様子になったら静かにやめる */
+function updatePranks(data) {
+  const env = pageEnv();
+  if (notice && !notice.forced && !P.allowed(notice.kind, data, env)) {
+    closeNotice();
+    P.abort(pranks, nowSec());
+  }
+  // 「今すぐ試す」：タブが見えたら、いま出ている予告・元にもどす待ちより先に始める
+  if (pendingTry) {
+    if (nowSec() > pendingTry.until) {
+      pendingTry = null;
+    } else if (env.visible) {
+      const kind = pendingTry.kind;
+      pendingTry = null;
+      if (notice) {
+        closeNotice();
+        P.abort(pranks, nowSec());
+      }
+      startNotice(kind, data, env, true);
+      return;
+    }
+  }
+  const kind = P.tick(pranks, data, env, nowSec());
+  if (kind) startNotice(kind, data, env);
 }
 
 function isShortsPage() {
@@ -265,7 +524,13 @@ function updateFocusBlock(focus) {
 function applyState({ rainbow, hyper }) {
   const root = document.documentElement;
   if (rainbow) {
-    root.classList.remove("sero-calm-mono");
+    // 虹色と白黒はいっしょに出さない。セロるの白黒はセロ寄りのときしか始まらないので、
+    // ここで外れるのは、白黒のあいだにドパ寄りに変わったときか、テスト用の「強制レインボー」のときだけ。
+    // 外したら、元にもどす予約のほうでは白黒をさわらないようにする
+    if (root.classList.contains("sero-calm-mono")) {
+      root.classList.remove("sero-calm-mono");
+      if (applied.calm) applied.calm.mono = false;
+    }
     root.classList.add("dopa-rainbow-active");
     root.classList.toggle("dopa-rainbow-hyper", Boolean(hyper));
   } else {
@@ -280,34 +545,45 @@ async function poll() {
 
     let isDopa = false;
     let isHyper = false;
+    let data = null;
 
     if (resp && resp.connected && resp.data) {
       const d = resp.data;
+      data = d;
       isDopa = d.alignment === "dopa";
       isHyper = d.look_id === "dopa_max" || d.form_id === "final_dopa";
       updateFocusBlock(d.focus);
 
-      // Handle explicit debug command from desktop app
+      // アプリから送られた指令。
+      // "yt_try:種類" は設定ウィンドウの「今すぐ試す」で、予告から1回やる（updatePranks が始める）。
+      // speed_2x などは古い Debug 画面のボタンで、予告なしでその場ですぐ実行する。速さなどは設定の値を使う
       if (d.yt_command && typeof d.yt_command.id === "number") {
         if (lastHandledCmdId === null) {
           lastHandledCmdId = d.yt_command.id;
         } else if (d.yt_command.id > lastHandledCmdId) {
           lastHandledCmdId = d.yt_command.id;
-          if (d.yt_command.action === "speed_2x") {
-            triggerSpeed2x(true);
+          const yt = P.readSettings(d) || P.DEFAULTS;
+          const action = String(d.yt_command.action || "");
+          const tryKind = action.startsWith("yt_try:") ? action.slice(7) : "";
+          if (P.KINDS.includes(tryKind)) {
+            pendingTry = { kind: tryKind, until: nowSec() + TRY_WAIT_SEC };
+          } else if (d.yt_command.action === "speed_2x") {
+            runPrank("speed", yt, null, true);
           } else if (d.yt_command.action === "scroll_shorts") {
-            triggerScrollOrRecommend(true);
+            runPrank("skip", yt, null, true);
           } else if (d.yt_command.action === "sero_calm") {
-            triggerSeroCalm(true);
+            runPrank("calm", yt, null, true);
           }
         }
       }
     }
 
+    lastData = data;
     applyState({
       rainbow: Boolean(stored.forceRainbow) || isDopa,
       hyper: Boolean(stored.forceRainbow) || isHyper,
     });
+    updatePranks(data);
   } catch (_err) {
     // Ignore when extension reloads
   }

@@ -97,6 +97,77 @@ html.dopa-rainbow-active #frosted-glass.without-chipbar {
   transform: translateY(0);
 }
 
+/* セロガキの返事は、ふちをみどりに */
+#dopa-gaki-mini-toast.sero {
+  border-color: #34d399;
+}
+
+/* ドパる・セロるの予告（3秒のカウントダウンと「やめて」ボタン）。見た目はミニトーストに合わせる */
+#dopa-gaki-notice {
+  position: fixed;
+  top: 72px;
+  right: 20px;
+  z-index: 2147483645;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  padding: 8px 9px 8px 15px;
+  border-radius: 10px;
+  font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.92);
+  border: 2px solid #ec4899;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+#dopa-gaki-notice.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+#dopa-gaki-notice.sero {
+  border-color: #10b981;
+}
+
+#dopa-gaki-notice .dopa-gaki-notice-count {
+  margin-left: -4px;
+  font-variant-numeric: tabular-nums;
+  color: #f9a8d4;
+}
+
+#dopa-gaki-notice.sero .dopa-gaki-notice-count {
+  color: #6ee7b7;
+}
+
+#dopa-gaki-notice button {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 4px 12px;
+  border: none;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  background: #ec4899;
+  cursor: pointer;
+}
+
+#dopa-gaki-notice.sero button {
+  background: #10b981;
+}
+
+#dopa-gaki-notice button:hover {
+  filter: brightness(1.1);
+}
+
 /* Serogaki calm prank: soothing grayscale filter to reduce overstimulation */
 html.sero-calm-mono {
   filter: grayscale(85%) contrast(0.95) !important;

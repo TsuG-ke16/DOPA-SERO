@@ -8,8 +8,34 @@ import type { ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { fetchStatus, sendAction } from "../api";
-import type { AppSettings, GameEntry, MischiefFrequency, MischiefKind, MischiefStatus, PetStatus, TalkLevel } from "../types";
-import { FREQUENCIES, MISCHIEF_KINDS } from "../components/mischiefKinds";
+import type {
+  AppSettings,
+  GameEntry,
+  MischiefFrequency,
+  MischiefKind,
+  MischiefStatus,
+  PetStatus,
+  TalkLevel,
+  YoutubeCalmSettings,
+  YoutubeKind,
+  YoutubeSeekSettings,
+  YoutubeSettings,
+  YoutubeSkipSettings,
+  YoutubeSpeedSettings,
+} from "../types";
+import {
+  FREQUENCIES,
+  MISCHIEF_KINDS,
+  YOUTUBE_DEFAULTS,
+  YOUTUBE_KINDS,
+  YT_CALM_RATES,
+  YT_EVERY,
+  YT_REVERT,
+  YT_SEEK_SECONDS,
+  YT_SKIP_SCOPES,
+  YT_SPEED_RATES,
+  withCurrent,
+} from "../components/mischiefKinds";
 import { GlassBox, useLookClock } from "../room/Glass";
 import { FONT_UI, INK, INK_SUB, asLook, settingsGlass } from "../room/theme";
 
@@ -227,6 +253,26 @@ function NameRow({ status, onSave }: { status: PetStatus; onSave: (name: string)
 
 // ───────── ドパる・セロる ─────────
 
+/** YouTube の設定のうち、変えたところだけ（speed などの中も一部だけでよい） */
+type YoutubePatch = {
+  enabled?: boolean;
+  any_look?: boolean;
+  speed?: Partial<YoutubeSpeedSettings>;
+  skip?: Partial<YoutubeSkipSettings>;
+  seek?: Partial<YoutubeSeekSettings>;
+  calm?: Partial<YoutubeCalmSettings>;
+};
+
+/** 今の値に変えたところを重ねる（1段下まで）。古いアプリの status で seek などが無くても既定値で埋める */
+const mergeYoutube = (cur: YoutubeSettings, p: YoutubePatch): YoutubeSettings => ({
+  enabled: p.enabled ?? cur.enabled,
+  any_look: p.any_look ?? cur.any_look ?? YOUTUBE_DEFAULTS.any_look,
+  speed: { ...YOUTUBE_DEFAULTS.speed, ...cur.speed, ...p.speed },
+  skip: { ...YOUTUBE_DEFAULTS.skip, ...cur.skip, ...p.skip },
+  seek: { ...YOUTUBE_DEFAULTS.seek, ...cur.seek, ...p.seek },
+  calm: { ...YOUTUBE_DEFAULTS.calm, ...cur.calm, ...p.calm },
+});
+
 function MischiefRows({
   m,
   onSaved,
@@ -241,9 +287,16 @@ function MischiefRows({
   const [busy, setBusy] = useState(false);
 
   const kindOn = (id: MischiefKind) => m.kinds[id] ?? MISCHIEF_KINDS.find((k) => k.id === id)?.defaultOn ?? false;
+  const yt = mergeYoutube(m.youtube ?? YOUTUBE_DEFAULTS, {});
 
-  // ゲーム（"game"）は送らない。送らないときは Rust 側で今のゲームのまま残る
-  const save = async (patch: { enabled?: boolean; frequency?: MischiefFrequency; kinds?: Partial<Record<MischiefKind, boolean>> }) => {
+  // ゲーム（"game"）は送らない。送らないときは Rust 側で今のゲームのまま残る。
+  // youtube は今の値に変えたところを重ねて、全部そろえて送る
+  const save = async (patch: {
+    enabled?: boolean;
+    frequency?: MischiefFrequency;
+    kinds?: Partial<Record<MischiefKind, boolean>>;
+    youtube?: YoutubePatch;
+  }) => {
     if (busy) return;
     setBusy(true);
     const kinds: Partial<Record<MischiefKind, boolean>> = {};
@@ -254,6 +307,7 @@ function MischiefRows({
           enabled: patch.enabled ?? m.enabled,
           frequency: patch.frequency ?? m.frequency,
           kinds: { ...kinds, ...patch.kinds },
+          youtube: mergeYoutube(yt, patch.youtube ?? {}),
         },
       });
       await onSaved();
@@ -295,7 +349,157 @@ function MischiefRows({
         {kindRows("doparu")}
         <SubHead color="#2f9e6e">セロる</SubHead>
         {kindRows("seroru")}
+        <YoutubeRows yt={yt} busy={busy} save={(p) => save({ youtube: p })} say={say} fail={fail} />
         <GameRow m={m} onSaved={onSaved} say={say} fail={fail} />
+      </div>
+    </>
+  );
+}
+
+/** 秒数を「10秒」「1分」「1分30秒」のように */
+function secText(sec: number): string {
+  if (sec < 60) return `${sec}秒`;
+  const m = Math.floor(sec / 60);
+  const r = sec % 60;
+  return r ? `${m}分${r}秒` : `${m}分`;
+}
+
+/**
+ * YouTube でのちょっかい（Chrome拡張がページの中で予告してから動かす）。
+ * 種類がオンのときだけ細かい行を出す。種類ごとに「今すぐ試す」で1回だけ出せる（撮影のとき用）
+ */
+function YoutubeRows({
+  yt,
+  busy,
+  save,
+  say,
+  fail,
+}: {
+  yt: YoutubeSettings;
+  busy: boolean;
+  save: (p: YoutubePatch) => void;
+  say: (s: string) => void;
+  fail: (s: string) => void;
+}) {
+  const [trying, setTrying] = useState(false);
+
+  // 「今すぐ試す」：拡張に合図を出す。拡張は、間隔や見た目に関係なく、予告から1回やる
+  const tryNow = async (id: YoutubeKind, label: string) => {
+    if (trying) return;
+    setTrying(true);
+    try {
+      await invoke("try_youtube_mischief", { kind: id });
+      say(`「${label}」を送りました。10秒以内に YouTube を前に出してね`);
+    } catch (e) {
+      fail(errText(e, "送れませんでした"));
+    } finally {
+      setTrying(false);
+    }
+  };
+
+  // 細かい行（字下げ2段、選ぶボタンは長いので下の段に出す）
+  const every = (id: YoutubeKind) => (
+    <Row label="間隔" desc="YouTube を見ている時間で数えます" indent={2} stack>
+      <Seg
+        options={withCurrent(YT_EVERY, String(yt[id].every_sec), (v) => secText(Number(v)))}
+        value={String(yt[id].every_sec)}
+        disabled={busy}
+        onChange={(v) => save({ [id]: { every_sec: Number(v) } })}
+      />
+    </Row>
+  );
+  const revert = (id: "speed" | "calm") => (
+    <Row label="元に戻す" indent={2} stack>
+      <Seg
+        options={withCurrent(YT_REVERT, String(yt[id].revert_sec), (v) => secText(Number(v)))}
+        value={String(yt[id].revert_sec)}
+        disabled={busy}
+        onChange={(v) => save({ [id]: { revert_sec: Number(v) } })}
+      />
+    </Row>
+  );
+
+  const kindRow = (id: YoutubeKind) => {
+    const k = YOUTUBE_KINDS.find((x) => x.id === id)!;
+    return (
+      <Row label={k.label} desc={k.desc} indent>
+        <div className="flex items-center gap-2">
+          <SmallButton onClick={() => tryNow(id, k.label)} disabled={trying}>
+            今すぐ試す
+          </SmallButton>
+          <Switch on={yt[id].on} label={k.label} disabled={busy} onChange={(on) => save({ [id]: { on } })} />
+        </div>
+      </Row>
+    );
+  };
+
+  return (
+    <>
+      <SubHead color="#d93a3a">YouTube</SubHead>
+      <Row label="YouTubeでもちょっかいを出す" desc="Chrome拡張を入れているときだけ。やる前にページの中で予告して、「やめて」で止められます" indent>
+        <Switch on={yt.enabled} label="YouTubeでもちょっかいを出す" disabled={busy} onChange={(on) => save({ enabled: on })} />
+      </Row>
+      {/* YouTube 全体がオフのときも設定はいじれるが、効いていないことが分かるように薄くする */}
+      <div className={`transition-opacity ${yt.enabled ? "" : "opacity-50"}`}>
+        <Row label="見た目に関係なく出す" desc="オフなら、ドパの種類はドパ寄り、セロの種類はセロ寄りのときだけ出ます" indent>
+          <Switch on={yt.any_look} label="見た目に関係なく出す" disabled={busy} onChange={(any_look) => save({ any_look })} />
+        </Row>
+        {kindRow("speed")}
+        {yt.speed.on && (
+          <>
+            {every("speed")}
+            <Row label="速さ" indent={2} stack>
+              <Seg
+                options={withCurrent(YT_SPEED_RATES, String(yt.speed.rate), (v) => `${v}倍`)}
+                value={String(yt.speed.rate)}
+                disabled={busy}
+                onChange={(v) => save({ speed: { rate: Number(v) } })}
+              />
+            </Row>
+            {revert("speed")}
+          </>
+        )}
+        {kindRow("skip")}
+        {yt.skip.on && (
+          <>
+            {every("skip")}
+            <Row label="場所" indent={2} stack>
+              <Seg options={YT_SKIP_SCOPES} value={yt.skip.scope} disabled={busy} onChange={(v) => save({ skip: { scope: v } })} />
+            </Row>
+          </>
+        )}
+        {kindRow("seek")}
+        {yt.seek.on && (
+          <>
+            {every("seek")}
+            <Row label="とばす秒数" indent={2} stack>
+              <Seg
+                options={withCurrent(YT_SEEK_SECONDS, String(yt.seek.seconds), (v) => `${v}秒`)}
+                value={String(yt.seek.seconds)}
+                disabled={busy}
+                onChange={(v) => save({ seek: { seconds: Number(v) } })}
+              />
+            </Row>
+          </>
+        )}
+        {kindRow("calm")}
+        {yt.calm.on && (
+          <>
+            {every("calm")}
+            <Row label="速さ" indent={2} stack>
+              <Seg
+                options={withCurrent(YT_CALM_RATES, String(yt.calm.rate), (v) => `${v}倍`)}
+                value={String(yt.calm.rate)}
+                disabled={busy}
+                onChange={(v) => save({ calm: { rate: Number(v) } })}
+              />
+            </Row>
+            <Row label="白黒" indent={2}>
+              <Switch on={yt.calm.mono} label="白黒" disabled={busy} onChange={(mono) => save({ calm: { mono } })} />
+            </Row>
+            {revert("calm")}
+          </>
+        )}
       </div>
     </>
   );
@@ -594,11 +798,28 @@ function Section({
   );
 }
 
-function Row({ label, desc, indent, children }: { label: ReactNode; desc?: string; indent?: boolean; children?: ReactNode }) {
+/**
+ * indent は true で1段（8px）、数を書くとその段数ぶん字下げする（YouTube の細かい行は 2）。
+ * stack なら、右側（選ぶボタンなど）をラベルの下の段に出す（選択肢が多くて横に入りきらないとき）
+ */
+function Row({
+  label,
+  desc,
+  indent,
+  stack,
+  children,
+}: {
+  label: ReactNode;
+  desc?: string;
+  indent?: boolean | number;
+  stack?: boolean;
+  children?: ReactNode;
+}) {
+  const pad = indent === true ? 8 : typeof indent === "number" ? indent * 8 : 0;
   return (
     <div
-      className="flex items-center justify-between gap-3 py-2.5 border-t first:border-t-0"
-      style={{ borderColor: "rgba(36, 28, 58, 0.08)", paddingLeft: indent ? 8 : 0 }}
+      className={`flex ${stack ? "flex-col items-start gap-1.5" : "items-center justify-between gap-3"} py-2.5 border-t first:border-t-0`}
+      style={{ borderColor: "rgba(36, 28, 58, 0.08)", paddingLeft: pad }}
     >
       <div className="min-w-0">
         <div className="text-[13px] font-bold">{label}</div>
