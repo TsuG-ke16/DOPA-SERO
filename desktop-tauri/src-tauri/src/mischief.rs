@@ -86,11 +86,15 @@ pub struct MischiefSettings {
     /// 種類ごとのオン/オフ。書かれていない種類は KindInfo.default_on を使う
     pub kinds: BTreeMap<String, bool>,
     pub game: Option<GameEntry>,
+    /// YouTube でのちょっかい（Chrome拡張が status を読んで、ページの中で予告してから動かす）。
+    /// 古い save_data.json には無いので、無ければ既定値で読む
+    #[serde(default)]
+    pub youtube: YoutubeSettings,
 }
 
 impl Default for MischiefSettings {
     fn default() -> Self {
-        Self { frequency: "normal".into(), kinds: BTreeMap::new(), game: None }
+        Self { frequency: "normal".into(), kinds: BTreeMap::new(), game: None, youtube: YoutubeSettings::default() }
     }
 }
 
@@ -139,6 +143,230 @@ impl MischiefSettings {
         }
         Value::Object(m)
     }
+}
+
+// ───────── YouTube ─────────
+//
+// アプリは設定を持って status に出すだけ。いつ予告していつ動かすかは Chrome拡張（youtube-extension/yt-pranks.js）が決める。
+// 間隔（every_sec）は「YouTube を見ている時間」で数える秒数。撮影などで短くもできるように、秒で細かく選べる
+
+/// 間隔の下限と上限（秒）。予告に3秒かかるので、10秒より短くはしない
+pub const YT_EVERY_MIN: u32 = 10;
+pub const YT_EVERY_MAX: u32 = 3600;
+/// 元に戻すまでの秒数の下限と上限。0 は「戻さない」
+pub const YT_REVERT_MIN: u32 = 5;
+pub const YT_REVERT_MAX: u32 = 3600;
+/// 「数秒先へ飛ばす」の秒数の下限と上限
+pub const YT_SEEK_MIN: u32 = 1;
+pub const YT_SEEK_MAX: u32 = 120;
+/// 「速くする」の速さ（倍率）の下限と上限。設定画面から数字でも入れられるので範囲で決める
+pub const YT_SPEED_MIN: f64 = 1.05;
+pub const YT_SPEED_MAX: f64 = 4.0;
+/// 「ゆっくり＋モノクロ」の速さの下限と上限。1.0 は速さを変えない（白黒だけ）
+pub const YT_CALM_MIN: f64 = 0.25;
+pub const YT_CALM_MAX: f64 = 1.0;
+/// 「次の動画へ」を出す場所：Shorts だけ / ふつうの動画・ホームでも
+pub const YT_SKIP_SCOPES: &[&str] = &["shorts", "all"];
+/// YouTube の種類（設定画面の並び順・「今すぐ試す」で使う）
+pub const YT_KINDS: &[&str] = &["speed", "skip", "seek", "calm"];
+
+/// ドパ寄りのとき、再生中の動画を速くする
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct YoutubeSpeed {
+    pub on: bool,
+    pub every_sec: u32,
+    pub rate: f64,
+    pub revert_sec: u32,
+}
+
+impl Default for YoutubeSpeed {
+    fn default() -> Self {
+        Self { on: true, every_sec: 600, rate: 2.0, revert_sec: 60 }
+    }
+}
+
+/// ドパ寄りのとき、Shorts で次の動画へスクロールする（"all" ならふつうの動画・ホームでもおすすめを開く）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct YoutubeSkip {
+    pub on: bool,
+    pub every_sec: u32,
+    pub scope: String,
+}
+
+impl Default for YoutubeSkip {
+    fn default() -> Self {
+        Self { on: true, every_sec: 600, scope: "shorts".into() }
+    }
+}
+
+/// ドパ寄りのとき、再生中の動画を数秒先へ飛ばす
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct YoutubeSeek {
+    pub on: bool,
+    pub every_sec: u32,
+    pub seconds: u32,
+}
+
+impl Default for YoutubeSeek {
+    fn default() -> Self {
+        Self { on: true, every_sec: 600, seconds: 5 }
+    }
+}
+
+/// セロ寄りのとき、ゆっくり再生にして画面を白黒にする
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct YoutubeCalm {
+    pub on: bool,
+    pub every_sec: u32,
+    pub rate: f64,
+    pub mono: bool,
+    pub revert_sec: u32,
+}
+
+impl Default for YoutubeCalm {
+    fn default() -> Self {
+        Self { on: true, every_sec: 600, rate: 0.75, mono: true, revert_sec: 60 }
+    }
+}
+
+/// YouTube でのちょっかいの設定まとめ
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct YoutubeSettings {
+    /// YouTube でもちょっかいを出すか（全体のオン/オフとは別）
+    pub enabled: bool,
+    /// 見た目（ドパ寄り・セロ寄り）に関係なく出す。オフなら、ドパの種類はドパ寄りのとき、
+    /// セロの種類はセロ寄りのときだけ。撮影のときにいつでも出せるように
+    pub any_look: bool,
+    pub speed: YoutubeSpeed,
+    pub skip: YoutubeSkip,
+    pub seek: YoutubeSeek,
+    pub calm: YoutubeCalm,
+}
+
+impl Default for YoutubeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            any_look: false,
+            speed: YoutubeSpeed::default(),
+            skip: YoutubeSkip::default(),
+            seek: YoutubeSeek::default(),
+            calm: YoutubeCalm::default(),
+        }
+    }
+}
+
+const YT_EVERY_ERR: &str = "YouTubeのちょっかいの間隔は 10秒〜60分 の間で選んでね";
+const YT_REVERT_ERR: &str = "元に戻すまでの時間は 戻さない か 5秒〜60分 の間で選んでね";
+
+/// 入力の obj に key があれば bool として読む。無ければ今の値のまま
+fn yt_bool(obj: &serde_json::Map<String, Value>, key: &str, cur: bool) -> Result<bool, String> {
+    match obj.get(key) {
+        None => Ok(cur),
+        Some(x) => x.as_bool().ok_or_else(|| "YouTubeの設定のオン/オフの値がおかしいです".to_string()),
+    }
+}
+
+/// 文字列の選択肢から1つ。無ければ今の値のまま、選択肢に無ければ err
+fn yt_str(obj: &serde_json::Map<String, Value>, key: &str, cur: &str, choices: &[&str], err: &str) -> Result<String, String> {
+    match obj.get(key) {
+        None => Ok(cur.to_string()),
+        Some(x) => match x.as_str() {
+            Some(v) if choices.contains(&v) => Ok(v.to_string()),
+            _ => Err(err.into()),
+        },
+    }
+}
+
+/// 倍率（小数）。小数第2位までに丸めてから、min〜max の間か確かめる
+/// （1.2345 のような入力は 1.23 として保存する。0.1+0.2 のような小さなずれもここで消える）
+fn yt_rate(obj: &serde_json::Map<String, Value>, key: &str, cur: f64, min: f64, max: f64, err: &str) -> Result<f64, String> {
+    match obj.get(key) {
+        None => Ok(cur),
+        Some(x) => x
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(|v| (v * 100.0).round() / 100.0)
+            .filter(|v| *v >= min - 1e-9 && *v <= max + 1e-9)
+            .ok_or_else(|| err.to_string()),
+    }
+}
+
+/// 秒数（整数だけ）。min〜max の間か、zero_ok なら 0 も受け付ける
+fn yt_secs(obj: &serde_json::Map<String, Value>, key: &str, cur: u32, min: u32, max: u32, zero_ok: bool, err: &str) -> Result<u32, String> {
+    match obj.get(key) {
+        None => Ok(cur),
+        Some(x) => x
+            .as_u64()
+            .filter(|v| (zero_ok && *v == 0) || (u64::from(min)..=u64::from(max)).contains(v))
+            .map(|v| v as u32)
+            .ok_or_else(|| err.to_string()),
+    }
+}
+
+/// speed / skip / seek / calm の中身。書いていなければ None（今の値のまま）、オブジェクト以外ならエラー
+fn yt_sub<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Result<Option<&'a serde_json::Map<String, Value>>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(m)) => Ok(Some(m)),
+        Some(_) => Err("YouTubeの設定の形がおかしいです".into()),
+    }
+}
+
+/// 間隔の秒数を読む（どの種類も同じ決まり）
+fn yt_every(o: &serde_json::Map<String, Value>, cur: u32) -> Result<u32, String> {
+    yt_secs(o, "every_sec", cur, YT_EVERY_MIN, YT_EVERY_MAX, false, YT_EVERY_ERR)
+}
+
+/// 元に戻すまでの秒数を読む（0 は戻さない）
+fn yt_revert(o: &serde_json::Map<String, Value>, cur: u32) -> Result<u32, String> {
+    yt_secs(o, "revert_sec", cur, YT_REVERT_MIN, YT_REVERT_MAX, true, YT_REVERT_ERR)
+}
+
+/// 設定タブから届いた "youtube" を読む。書いてあるところだけ今の値を上書きする
+/// （スイッチ1つだけ変えたときに、ほかの細かい設定が既定値に戻らないように）
+pub fn parse_youtube_input(v: Option<&Value>, current: &YoutubeSettings) -> Result<YoutubeSettings, String> {
+    let obj = match v {
+        None | Some(Value::Null) => return Ok(current.clone()),
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err("YouTubeの設定の形がおかしいです".into()),
+    };
+    let mut yt = current.clone();
+    yt.enabled = yt_bool(obj, "enabled", yt.enabled)?;
+    yt.any_look = yt_bool(obj, "any_look", yt.any_look)?;
+    if let Some(o) = yt_sub(obj, "speed")? {
+        let s = &mut yt.speed;
+        s.on = yt_bool(o, "on", s.on)?;
+        s.every_sec = yt_every(o, s.every_sec)?;
+        s.rate = yt_rate(o, "rate", s.rate, YT_SPEED_MIN, YT_SPEED_MAX, "速くするときの速さは 1.05倍〜4倍 の間で入れてね")?;
+        s.revert_sec = yt_revert(o, s.revert_sec)?;
+    }
+    if let Some(o) = yt_sub(obj, "skip")? {
+        let s = &mut yt.skip;
+        s.on = yt_bool(o, "on", s.on)?;
+        s.every_sec = yt_every(o, s.every_sec)?;
+        s.scope = yt_str(o, "scope", &s.scope, YT_SKIP_SCOPES, "「次の動画へ」の場所は Shortsだけ / ふつうの動画も から選んでね")?;
+    }
+    if let Some(o) = yt_sub(obj, "seek")? {
+        let s = &mut yt.seek;
+        s.on = yt_bool(o, "on", s.on)?;
+        s.every_sec = yt_every(o, s.every_sec)?;
+        s.seconds = yt_secs(o, "seconds", s.seconds, YT_SEEK_MIN, YT_SEEK_MAX, false, "飛ばす秒数は 1秒〜120秒 の間で選んでね")?;
+    }
+    if let Some(o) = yt_sub(obj, "calm")? {
+        let s = &mut yt.calm;
+        s.on = yt_bool(o, "on", s.on)?;
+        s.every_sec = yt_every(o, s.every_sec)?;
+        s.rate = yt_rate(o, "rate", s.rate, YT_CALM_MIN, YT_CALM_MAX, "ゆっくりにするときの速さは 0.25倍〜1倍（1倍は変えない）の間で入れてね")?;
+        s.mono = yt_bool(o, "mono", s.mono)?;
+        s.revert_sec = yt_revert(o, s.revert_sec)?;
+    }
+    Ok(yt)
 }
 
 // ───────── ゲージ ─────────
@@ -318,7 +546,8 @@ pub fn is_windows_abs_path(s: &str) -> bool {
 
 /// 設定タブから届いた JSON を読み取る。戻り値は (全体のオン/オフ, 新しい設定)。
 /// 知らない種類の id は無視する。kinds が無ければ今の設定のまま。
-/// game が null・無い・名前も起動先も空なら登録解除
+/// game が null・無い・名前も起動先も空なら登録解除。
+/// youtube が無ければ今のまま（ゲームの登録など、youtube を送らない保存で消えないように）
 pub fn parse_settings_input(v: &Value, current: &MischiefSettings) -> Result<(bool, MischiefSettings), String> {
     let enabled = v
         .get("enabled")
@@ -353,7 +582,8 @@ pub fn parse_settings_input(v: &Value, current: &MischiefSettings) -> Result<(bo
         None => current.game.clone(),
         _ => None,
     };
-    Ok((enabled, MischiefSettings { frequency: frequency.to_string(), kinds, game }))
+    let youtube = parse_youtube_input(v.get("youtube"), &current.youtube)?;
+    Ok((enabled, MischiefSettings { frequency: frequency.to_string(), kinds, game, youtube }))
 }
 
 // ───────── セリフ ─────────
@@ -731,6 +961,8 @@ impl MischiefEngine {
             "frequency": settings.frequency,
             "kinds": settings.kinds_json(),
             "game": game,
+            // 拡張と設定タブが読む。構造体のフィールドがそのまま全部出る（既定値で埋まっている）
+            "youtube": serde_json::to_value(&settings.youtube).unwrap_or(Value::Null),
             "shigeki": gauges.shigeki.round() as i64,
             "ochitsuki": gauges.ochitsuki.round() as i64,
             "active": self.active_json(),
@@ -2304,5 +2536,139 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ── YouTube ──
+
+    #[test]
+    fn 古い保存データ_youtubeなし_は既定値になる() {
+        // youtube を足す前の save_data.json の形
+        let old: MischiefSettings = serde_json::from_value(json!({
+            "frequency": "wild",
+            "kinds": {"bounce": false},
+            "game": null
+        }))
+        .unwrap();
+        assert_eq!(old.frequency, "wild");
+        assert_eq!(old.youtube, YoutubeSettings::default());
+        let y = &old.youtube;
+        assert!(y.enabled && !y.any_look && y.speed.on && y.skip.on && y.seek.on && y.calm.on);
+        assert_eq!((y.speed.every_sec, y.speed.rate, y.speed.revert_sec), (600, 2.0, 60));
+        assert_eq!((y.skip.every_sec, y.skip.scope.as_str()), (600, "shorts"));
+        assert_eq!((y.seek.every_sec, y.seek.seconds), (600, 5));
+        assert_eq!((y.calm.every_sec, y.calm.rate, y.calm.mono, y.calm.revert_sec), (600, 0.75, true, 60));
+        // youtube の中が一部だけ書いてあっても、残りは既定値
+        let part: MischiefSettings = serde_json::from_value(json!({"youtube": {"speed": {"rate": 1.5}}})).unwrap();
+        assert_eq!(part.youtube.speed.rate, 1.5);
+        assert!(part.youtube.speed.on);
+        assert_eq!(part.youtube.calm, YoutubeCalm::default());
+        assert_eq!(part.youtube.seek, YoutubeSeek::default());
+    }
+
+    #[test]
+    fn youtubeを送らない保存では今の値が残る() {
+        let mut cur = MischiefSettings::default();
+        cur.youtube.enabled = false;
+        cur.youtube.speed.rate = 1.25;
+        cur.youtube.skip.scope = "all".into();
+        cur.youtube.seek.seconds = 30;
+        // GameRow の保存（youtube を送らない）
+        let v = json!({"enabled": true, "frequency": "normal", "game": {"name": "マイクラ", "target": "steam://rungameid/1"}});
+        let (_, s) = parse_settings_input(&v, &cur).unwrap();
+        assert_eq!(s.youtube, cur.youtube);
+        // null でも今のまま
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": null});
+        assert_eq!(parse_settings_input(&v, &cur).unwrap().1.youtube, cur.youtube);
+    }
+
+    #[test]
+    fn youtubeは書いたところだけ上書きする() {
+        let mut cur = MischiefSettings::default();
+        cur.youtube.calm.mono = false;
+        let v = json!({
+            "enabled": true,
+            "frequency": "normal",
+            "youtube": {"any_look": true, "speed": {"rate": 3.0, "every_sec": 10}, "skip": {"scope": "all"}, "seek": {"seconds": 15}}
+        });
+        let (_, s) = parse_settings_input(&v, &cur).unwrap();
+        let y = &s.youtube;
+        assert!(y.enabled, "書いていない enabled は今のまま");
+        assert!(y.any_look);
+        assert_eq!(y.speed.rate, 3.0);
+        assert_eq!(y.speed.every_sec, 10, "撮影用に10秒まで短くできる");
+        assert_eq!(y.speed.revert_sec, 60, "書いていない revert_sec は今のまま");
+        assert!(y.speed.on);
+        assert_eq!(y.skip.scope, "all");
+        assert_eq!(y.skip.every_sec, 600);
+        assert_eq!(y.seek.seconds, 15);
+        assert!(!y.calm.mono, "書いていない calm は今のまま");
+        // 小数は第2位までに丸める。0 は「戻さない」
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": {"calm": {"rate": 0.7500000001, "revert_sec": 0, "on": false}}});
+        let (_, s) = parse_settings_input(&v, &cur).unwrap();
+        assert_eq!(s.youtube.calm.rate, 0.75);
+        assert_eq!(s.youtube.calm.revert_sec, 0);
+        assert!(!s.youtube.calm.on);
+        // 数字で入れた中途半端な値も、範囲の中なら受け付ける
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": {"speed": {"rate": 1.2345, "every_sec": 45, "revert_sec": 7}, "seek": {"seconds": 7}}});
+        let y = parse_settings_input(&v, &cur).unwrap().1.youtube;
+        assert_eq!((y.speed.rate, y.speed.every_sec, y.speed.revert_sec, y.seek.seconds), (1.23, 45, 7, 7));
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": {"speed": {"rate": 4.0}, "calm": {"rate": 0.25}}});
+        let y = parse_settings_input(&v, &cur).unwrap().1.youtube;
+        assert_eq!((y.speed.rate, y.calm.rate), (4.0, 0.25));
+        // 1.0（速さを変えない）も選べる。範囲の端も受け付ける
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": {
+            "calm": {"rate": 1.0, "every_sec": 3600, "revert_sec": 5},
+            "seek": {"seconds": 1, "every_sec": 3600}
+        }});
+        let y = parse_settings_input(&v, &cur).unwrap().1.youtube;
+        assert_eq!((y.calm.rate, y.calm.every_sec, y.calm.revert_sec), (1.0, 3600, 5));
+        assert_eq!(y.seek.seconds, 1);
+        let v = json!({"enabled": true, "frequency": "normal", "youtube": {"seek": {"seconds": 120}}});
+        assert_eq!(parse_settings_input(&v, &cur).unwrap().1.youtube.seek.seconds, 120);
+    }
+
+    #[test]
+    fn youtubeの変な値はエラー() {
+        let cur = MischiefSettings::default();
+        let bad = |yt: Value| {
+            let v = json!({"enabled": true, "frequency": "normal", "youtube": yt});
+            parse_settings_input(&v, &cur)
+        };
+        assert!(bad(json!({"speed": {"rate": 4.1}})).is_err());
+        assert!(bad(json!({"speed": {"rate": 1.0}})).is_err(), "速くするのに 1倍 は意味がない");
+        assert!(bad(json!({"speed": {"rate": 0.75}})).is_err(), "速くするのに 0.75 は選べない");
+        assert!(bad(json!({"calm": {"rate": 1.2}})).is_err());
+        assert!(bad(json!({"calm": {"rate": 0.2}})).is_err());
+        assert!(bad(json!({"speed": {"rate": "2"}})).is_err());
+        assert!(bad(json!({"speed": {"every_sec": 9}})).is_err(), "予告より短い間隔はだめ");
+        assert!(bad(json!({"speed": {"every_sec": 0}})).is_err());
+        assert!(bad(json!({"calm": {"every_sec": 3601}})).is_err());
+        assert!(bad(json!({"skip": {"every_sec": "600"}})).is_err());
+        assert!(bad(json!({"speed": {"revert_sec": 4}})).is_err());
+        assert!(bad(json!({"calm": {"revert_sec": 60.5}})).is_err());
+        assert!(bad(json!({"calm": {"revert_sec": -1}})).is_err());
+        assert!(bad(json!({"seek": {"seconds": 0}})).is_err());
+        assert!(bad(json!({"seek": {"seconds": 121}})).is_err());
+        assert!(bad(json!({"skip": {"scope": "x"}})).is_err());
+        assert!(bad(json!({"enabled": "yes"})).is_err());
+        assert!(bad(json!({"any_look": 1})).is_err());
+        assert!(bad(json!({"speed": true})).is_err());
+        assert!(bad(json!("on")).is_err());
+        // エラーは日本語でそのまま画面に出す
+        let e = bad(json!({"speed": {"rate": 5.0}})).unwrap_err();
+        assert!(e.contains("4倍"), "{e}");
+    }
+
+    #[test]
+    fn statusにyoutubeが全部そろう() {
+        let eng = MischiefEngine::new();
+        let v = eng.status_json(&MischiefSettings::default(), true, &Gauges::default(), 0);
+        let y = &v["youtube"];
+        assert_eq!(y["enabled"], true);
+        assert_eq!(y["any_look"], false);
+        assert_eq!(y["speed"], json!({"on": true, "every_sec": 600, "rate": 2.0, "revert_sec": 60}));
+        assert_eq!(y["skip"], json!({"on": true, "every_sec": 600, "scope": "shorts"}));
+        assert_eq!(y["seek"], json!({"on": true, "every_sec": 600, "seconds": 5}));
+        assert_eq!(y["calm"], json!({"on": true, "every_sec": 600, "rate": 0.75, "mono": true, "revert_sec": 60}));
     }
 }
